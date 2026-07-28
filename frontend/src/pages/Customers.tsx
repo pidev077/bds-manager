@@ -10,6 +10,7 @@ import {
   LEAD_CLASSIFICATION_LABELS, LEAD_CLASSIFICATION_COLORS,
   CUSTOMER_DEMAND_TYPE_LABELS, CUSTOMER_TYPE_LABELS,
   CUSTOMER_DEAL_STATUS_LABELS, CUSTOMER_DEAL_STATUS_COLORS,
+  CUSTOMER_FINANCE_BUY_LABELS, CUSTOMER_FINANCE_RENT_LABELS, CUSTOMER_FINANCE_ALL_LABELS,
   PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS,
 } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
@@ -30,31 +31,6 @@ const TABS = [
 ]
 
 const SOURCES = ['Facebook', 'Zalo', 'Website', 'Giới thiệu', 'Sự kiện', 'Telemarketing', 'idp-form-submission', 'Khác']
-
-// "Tài chính" ở form khách hàng là các mốc tiền cụ thể chứ không phải hình thức thanh toán (khác
-// NEED_FINANCE_TYPE_LABELS dùng cho Nhu cầu mua) — mốc đổi theo Nhu cầu: mua tính theo tỷ (khoản lớn,
-// trả 1 lần/vay mua), thuê tính theo triệu/tháng (chi phí định kỳ) nên 2 thang hoàn toàn khác nhau.
-const CUSTOMER_FINANCE_BUY_LABELS: Record<string, string> = {
-  under_1b: 'Dưới 1 tỷ',
-  from_1_3b: '1 - 3 tỷ',
-  from_3_5b: '3 - 5 tỷ',
-  from_5_7b: '5 - 7 tỷ',
-  from_7_10b: '7 - 10 tỷ',
-  from_10_15b: '10 - 15 tỷ',
-  from_15_20b: '15 - 20 tỷ',
-  over_20b: 'Trên 20 tỷ',
-}
-const CUSTOMER_FINANCE_RENT_LABELS: Record<string, string> = {
-  under_5m: 'Dưới 5 triệu/tháng',
-  from_5_10m: '5 - 10 triệu/tháng',
-  from_10_15m: '10 - 15 triệu/tháng',
-  from_15_20m: '15 - 20 triệu/tháng',
-  from_20_30m: '20 - 30 triệu/tháng',
-  over_30m: 'Trên 30 triệu/tháng',
-}
-// Gộp cả 2 thang mua/thuê làm tùy chọn lọc — 1 khách có thể đang mua HOẶC thuê nên khi lọc cần thấy
-// được hết, không giới hạn theo thang nào (khác form thêm mới, nơi luôn chỉ hiện đúng 1 thang).
-const CUSTOMER_FINANCE_ALL_LABELS: Record<string, string> = { ...CUSTOMER_FINANCE_BUY_LABELS, ...CUSTOMER_FINANCE_RENT_LABELS }
 
 // Các tiêu chí "lọc sâu" chưa có ô lọc riêng ở đầu trang — gom vào sidebar Bộ lọc nâng cao, giống hệt
 // Kho sản phẩm: mỗi tiêu chí cho check nhiều giá trị cùng lúc.

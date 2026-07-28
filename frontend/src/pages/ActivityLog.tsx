@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { activityApi, usersApi } from '@/lib/api'
 import { formatDate, formatTime, getAvatarColor, getInitials } from '@/lib/utils'
+import { fieldLabel, formatDiffValue } from '@/lib/activityLabels'
 import type { ActivityLog as ActivityLogType } from '@/types'
 import LoadingState from '@/components/ui/LoadingState'
 import EmptyState from '@/components/ui/EmptyState'
@@ -12,29 +13,6 @@ const OBJECT_TYPES = ['', 'property', 'property_owner', 'customer', 'need', 'app
 const OBJECT_LABELS: Record<string, string> = {
   '': 'Tất cả', property: 'Nhà bán', property_owner: 'Chủ nhà', customer: 'Khách hàng', need: 'Nhu cầu',
   appointment: 'Lịch hẹn', deposit: 'Cọc thiện chí', transaction: 'Giao dịch', user: 'Người dùng',
-}
-
-// Nhãn tiếng Việt cho các field hay đổi nhất trên nhiều module — field lạ không có trong danh sách
-// vẫn hiện được (chuyển "_" thành khoảng trắng) chứ không bị ẩn đi.
-const FIELD_LABELS: Record<string, string> = {
-  title: 'Tiêu đề', full_name: 'Họ tên', name: 'Tên', phone: 'Số điện thoại', email: 'Email',
-  status: 'Trạng thái', contact_status: 'Trạng thái liên hệ', classification: 'Phân loại',
-  activity_status: 'Trạng thái hoạt động', buy_status: 'Trạng thái mua', processing_status: 'Trạng thái xử lý',
-  price: 'Giá bán', price_rent: 'Giá thuê', price_per_sqm: 'Giá/m²', value: 'Giá trị', commission: 'Hoa hồng',
-  total_amount: 'Tổng tiền', booking_count: 'Số lượng booking', area_gross: 'Diện tích (tim tường)',
-  area_net: 'Diện tích (thông thủy)', bedrooms: 'Số phòng ngủ', bathrooms: 'Số toilet', direction: 'Hướng cửa',
-  balcony_direction: 'Hướng ban công', standard: 'Nội thất', tag: 'Phân loại', legal_status: 'Pháp lý',
-  project_name: 'Dự án', project: 'Dự án', block: 'Tòa', zone: 'Phân khu', road: 'Đường', floor: 'Tầng',
-  unit_number: 'Mã căn', listing_type: 'Hình thức', property_type: 'Loại BĐS', view_type: 'View',
-  assigned_to: 'Nhân viên phụ trách', notes: 'Ghi chú', description: 'Mô tả', owner_name: 'Tên chủ nhà',
-  owner_phone: 'SĐT chủ nhà', selling_price: 'Giá chủ nhà đưa', commission_rate: 'Tỷ lệ hoa hồng',
-  stage: 'Giai đoạn', campaign: 'Chiến dịch', booking_status: 'Trạng thái booking',
-}
-const fieldLabel = (key: string) => FIELD_LABELS[key] ?? key.replace(/_/g, ' ')
-
-const formatDiffValue = (v: unknown): string => {
-  if (v === null || v === undefined || v === '') return '(trống)'
-  return String(v)
 }
 
 export default function ActivityLog() {
@@ -186,8 +164,8 @@ export default function ActivityLog() {
                             {Object.entries(changes).map(([field, { old: oldVal, new: newVal }]) => (
                               <tr key={field}>
                                 <td className="py-0.5 pr-4 text-gray-500 capitalize">{fieldLabel(field)}</td>
-                                <td className="py-0.5 pr-4 text-red-500 line-through decoration-red-300">{formatDiffValue(oldVal)}</td>
-                                <td className="py-0.5 text-green-600 font-medium">{formatDiffValue(newVal)}</td>
+                                <td className="py-0.5 pr-4 text-red-500 line-through decoration-red-300">{formatDiffValue(field, oldVal, log.object_type)}</td>
+                                <td className="py-0.5 text-green-600 font-medium">{formatDiffValue(field, newVal, log.object_type)}</td>
                               </tr>
                             ))}
                           </tbody>

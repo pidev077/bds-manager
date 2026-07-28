@@ -220,6 +220,30 @@ export const CUSTOMER_TYPE_LABELS: Record<string, string> = {
   business: 'Kinh doanh',
 }
 
+// "Tài chính" ở form khách hàng là các mốc tiền cụ thể chứ không phải hình thức thanh toán (khác
+// NEED_FINANCE_TYPE_LABELS dùng cho Nhu cầu mua) — mốc đổi theo Nhu cầu: mua tính theo tỷ (khoản lớn,
+// trả 1 lần/vay mua), thuê tính theo triệu/tháng (chi phí định kỳ) nên 2 thang hoàn toàn khác nhau.
+export const CUSTOMER_FINANCE_BUY_LABELS: Record<string, string> = {
+  under_1b: 'Dưới 1 tỷ',
+  from_1_3b: '1 - 3 tỷ',
+  from_3_5b: '3 - 5 tỷ',
+  from_5_7b: '5 - 7 tỷ',
+  from_7_10b: '7 - 10 tỷ',
+  from_10_15b: '10 - 15 tỷ',
+  from_15_20b: '15 - 20 tỷ',
+  over_20b: 'Trên 20 tỷ',
+}
+export const CUSTOMER_FINANCE_RENT_LABELS: Record<string, string> = {
+  under_5m: 'Dưới 5 triệu/tháng',
+  from_5_10m: '5 - 10 triệu/tháng',
+  from_10_15m: '10 - 15 triệu/tháng',
+  from_15_20m: '15 - 20 triệu/tháng',
+  from_20_30m: '20 - 30 triệu/tháng',
+  over_30m: 'Trên 30 triệu/tháng',
+}
+// Gộp cả 2 thang mua/thuê — dùng khi không biết trước khách đang mua hay thuê (lọc, hiện lịch sử...).
+export const CUSTOMER_FINANCE_ALL_LABELS: Record<string, string> = { ...CUSTOMER_FINANCE_BUY_LABELS, ...CUSTOMER_FINANCE_RENT_LABELS }
+
 // 3 pha giống hệt mô hình trạng thái của Kho sản phẩm (Đang/Ngưng/Đã) nhưng đứng từ góc độ khách hàng.
 export const CUSTOMER_DEAL_STATUS_LABELS: Record<string, string> = {
   in_progress: 'Đang mua/thuê',

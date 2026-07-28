@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Plus, Search, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, Link2, ShoppingCart, ImagePlus, X, SlidersHorizontal, Crown } from 'lucide-react'
-import { propertiesApi, customersApi, cartApi, projectsApi, usersApi, parseError, getMergeableProperty } from '@/lib/api'
+import { propertiesApi, customersApi, cartApi, projectsApi, usersApi, activityApi, parseError, getMergeableProperty } from '@/lib/api'
 import { useAuthStore } from '@/store/authStore'
 import { formatArea, formatCurrency, formatDate, formatTime } from '@/lib/utils'
-import type { Property, Customer, Project, User } from '@/types'
+import { fieldLabel, formatDiffValue } from '@/lib/activityLabels'
+import type { Property, Customer, Project, User, ActivityLog } from '@/types'
 import { PROPERTY_STATUS_LABELS, PROPERTY_STATUS_COLORS, CONTACT_STATUS_LABELS, PROPERTY_TAG_LABELS, STANDARD_OPTIONS, LISTING_TYPE_LABELS, LEGAL_STATUS_LABELS, getPropertyStatusLabel, COMMISSION_TYPE_LABELS, formatCommission, PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
 import LoadingState from '@/components/ui/LoadingState'
@@ -378,6 +379,17 @@ export default function Properties() {
     enabled: !!viewing,
   })
   const sameOwnerProperties: Property[] = sameOwnerData?.data ?? []
+
+  // Lịch sử cập nhật đầy đủ (ai đổi field gì, lúc mấy giờ mấy phút) hiện thẳng trong modal chi tiết
+  // thay vì bắt admin phải mở riêng trang Nhật ký hoạt động rồi lọc theo ID căn — /activity hiện chỉ
+  // cho phép đúng admin (không phải manager) gọi, xem class-bds-api-activity.php nên chỉ bật khi isAdmin.
+  const { data: propertyHistoryData } = useQuery({
+    queryKey: ['property-history', viewing?.id],
+    queryFn: () => activityApi.list({ object_type: 'property', object_id: viewing!.id, action: 'update_property', per_page: 50 }),
+    enabled: !!viewing && isAdmin,
+  })
+  const propertyHistory: ActivityLog[] = propertyHistoryData?.data ?? []
+  const propertyHistoryCount = parseInt(propertyHistoryData?.headers?.['x-wp-total'] ?? '0')
 
   const { register, handleSubmit, reset, watch, formState: { errors } } = useForm<FormData>()
   const formListingType = watch('listing_type')
@@ -1316,7 +1328,13 @@ export default function Properties() {
               <div><p className="text-gray-400 text-xs">Trạng thái</p><Badge label={getPropertyStatusLabel(viewing.status, viewing.listing_type)} color={PROPERTY_STATUS_COLORS[viewing.status] as never ?? 'gray'} dot /></div>
               <div><p className="text-gray-400 text-xs">Loại giao dịch</p><Badge label={LISTING_TYPE_LABELS[viewing.listing_type] ?? viewing.listing_type} color="blue" /></div>
               {viewing.tag && <div><p className="text-gray-400 text-xs">Phân loại</p><Badge label={PROPERTY_TAG_LABELS[viewing.tag] ?? viewing.tag} color={viewing.tag === 'exclusive' ? 'red' as never : 'gray' as never} /></div>}
-              <div><p className="text-gray-400 text-xs">Cập nhật lần cuối</p><p className="font-medium">{viewing.updated_by_name || '--'} · {formatDate(viewing.updated_at)}</p></div>
+              <div>
+                <p className="text-gray-400 text-xs">Cập nhật lần cuối</p>
+                <p className="font-medium">
+                  {viewing.updated_by_name || '--'} · {formatDate(viewing.updated_at)} <span className="font-mono">{formatTime(viewing.updated_at)}</span>
+                  {isAdmin && propertyHistoryCount > 0 && <span className="ml-1 text-gray-400 font-normal">({propertyHistoryCount} lần cập nhật)</span>}
+                </p>
+              </div>
             </div>
             {viewing.description && (
               <div className="mb-5">
@@ -1333,6 +1351,41 @@ export default function Properties() {
                   <div><p className="text-gray-400 text-xs">SĐT / SĐT phụ</p><p className="font-medium flex items-center gap-2"><MaskedPhone phone={viewing.owner_phone} /> / <MaskedPhone phone={viewing.owner_phone_2} /></p></div>
                   <div><p className="text-gray-400 text-xs">Trạng thái liên hệ</p><p className="font-medium">{CONTACT_STATUS_LABELS[viewing.contact_status] ?? viewing.contact_status ?? '--'}</p></div>
                   {viewing.owner_notes && <div className="col-span-3"><p className="text-gray-400 text-xs">Ghi chú</p><p className="font-medium">{viewing.owner_notes}</p></div>}
+                </div>
+              </div>
+            )}
+
+            {isAdmin && propertyHistory.length > 0 && (
+              <div className="mb-5">
+                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
+                  Lịch sử cập nhật ({propertyHistoryCount} lần)
+                </p>
+                <div className="divide-y divide-gray-100 border border-gray-100 rounded-lg max-h-64 overflow-y-auto">
+                  {propertyHistory.map(log => (
+                    <div key={log.id} className="px-3 py-2.5 text-sm">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-gray-800">{log.user_name || '--'}</span>
+                        <span className="text-xs text-gray-400 whitespace-nowrap">
+                          {formatDate(log.created_at)} <span className="font-mono">{formatTime(log.created_at)}</span>
+                        </span>
+                      </div>
+                      {log.metadata?.changes && Object.keys(log.metadata.changes).length > 0 ? (
+                        <table className="w-full text-xs mt-1.5">
+                          <tbody>
+                            {Object.entries(log.metadata.changes).map(([field, { old: oldVal, new: newVal }]) => (
+                              <tr key={field}>
+                                <td className="py-0.5 pr-3 text-gray-500 capitalize whitespace-nowrap">{fieldLabel(field)}</td>
+                                <td className="py-0.5 pr-3 text-red-500 line-through decoration-red-300">{formatDiffValue(field, oldVal, 'property')}</td>
+                                <td className="py-0.5 text-green-600 font-medium">{formatDiffValue(field, newVal, 'property')}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className="text-xs text-gray-400 mt-0.5">{log.description || 'Không có chi tiết thay đổi'}</p>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
