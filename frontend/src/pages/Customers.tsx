@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, SlidersHorizontal, Phone, History, Trash2 } from 'lucide-react'
-import { customersApi, careLogsApi } from '@/lib/api'
+import { customersApi, careLogsApi, usersApi } from '@/lib/api'
 import { useAuthStore } from '@/store/authStore'
 import { formatDate, formatDateTime, getInitials, getAvatarColor } from '@/lib/utils'
-import type { Customer, CareLog } from '@/types'
+import type { Customer, CareLog, User } from '@/types'
 import {
-  CARE_LOG_TYPE_LABELS, CUSTOMER_VERIFICATION_LABELS,
+  CARE_LOG_TYPE_LABELS,
   LEAD_CLASSIFICATION_LABELS, LEAD_CLASSIFICATION_COLORS,
-  CUSTOMER_DEMAND_TYPE_LABELS, CUSTOMER_TYPE_LABELS, NEED_FINANCE_TYPE_LABELS,
+  CUSTOMER_DEMAND_TYPE_LABELS, CUSTOMER_TYPE_LABELS,
   CUSTOMER_DEAL_STATUS_LABELS, CUSTOMER_DEAL_STATUS_COLORS,
   PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS,
 } from '@/types'
@@ -17,6 +17,7 @@ import LoadingState from '@/components/ui/LoadingState'
 import Pagination from '@/components/ui/Pagination'
 import Badge from '@/components/ui/Badge'
 import Modal from '@/components/ui/Modal'
+import Drawer from '@/components/ui/Drawer'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { useForm } from 'react-hook-form'
 import toast from 'react-hot-toast'
@@ -30,9 +31,43 @@ const TABS = [
 
 const SOURCES = ['Facebook', 'Zalo', 'Website', 'Giới thiệu', 'Sự kiện', 'Telemarketing', 'idp-form-submission', 'Khác']
 
+// "Tài chính" ở form khách hàng là các mốc tiền cụ thể chứ không phải hình thức thanh toán (khác
+// NEED_FINANCE_TYPE_LABELS dùng cho Nhu cầu mua) — mốc đổi theo Nhu cầu: mua tính theo tỷ (khoản lớn,
+// trả 1 lần/vay mua), thuê tính theo triệu/tháng (chi phí định kỳ) nên 2 thang hoàn toàn khác nhau.
+const CUSTOMER_FINANCE_BUY_LABELS: Record<string, string> = {
+  under_1b: 'Dưới 1 tỷ',
+  from_1_3b: '1 - 3 tỷ',
+  from_3_5b: '3 - 5 tỷ',
+  from_5_7b: '5 - 7 tỷ',
+  from_7_10b: '7 - 10 tỷ',
+  from_10_15b: '10 - 15 tỷ',
+  from_15_20b: '15 - 20 tỷ',
+  over_20b: 'Trên 20 tỷ',
+}
+const CUSTOMER_FINANCE_RENT_LABELS: Record<string, string> = {
+  under_5m: 'Dưới 5 triệu/tháng',
+  from_5_10m: '5 - 10 triệu/tháng',
+  from_10_15m: '10 - 15 triệu/tháng',
+  from_15_20m: '15 - 20 triệu/tháng',
+  from_20_30m: '20 - 30 triệu/tháng',
+  over_30m: 'Trên 30 triệu/tháng',
+}
+// Gộp cả 2 thang mua/thuê làm tùy chọn lọc — 1 khách có thể đang mua HOẶC thuê nên khi lọc cần thấy
+// được hết, không giới hạn theo thang nào (khác form thêm mới, nơi luôn chỉ hiện đúng 1 thang).
+const CUSTOMER_FINANCE_ALL_LABELS: Record<string, string> = { ...CUSTOMER_FINANCE_BUY_LABELS, ...CUSTOMER_FINANCE_RENT_LABELS }
+
+// Các tiêu chí "lọc sâu" chưa có ô lọc riêng ở đầu trang — gom vào sidebar Bộ lọc nâng cao, giống hệt
+// Kho sản phẩm: mỗi tiêu chí cho check nhiều giá trị cùng lúc.
+type AdvFilterField = 'classification' | 'demand_type' | 'customer_type' | 'finance_type' | 'zone_preference' | 'deal_status' | 'property_type_interest' | 'direction_interest' | 'updated_by'
+
+const EMPTY_ADV_FILTERS: Record<AdvFilterField, string[]> = {
+  classification: [], demand_type: [], customer_type: [], finance_type: [], zone_preference: [],
+  deal_status: [], property_type_interest: [], direction_interest: [], updated_by: [],
+}
+
 type FormData = {
   code: string; full_name: string; phone: string; email: string; source_detail: string
-  connection_status: string; verification_status: string; classification: string
+  connection_status: string; classification: string
   demand_type: string; customer_type: string; finance_type: string; zone_preference: string
   deal_status: string; property_type_interest: string; area_interest: string; direction_interest: string
   notes: string
@@ -48,10 +83,60 @@ export default function Customers() {
   const [careCustomer, setCareCustomer] = useState<Customer | null>(null)
   const [newLogType, setNewLogType] = useState('call')
   const [newLogContent, setNewLogContent] = useState('')
+  const [openAdvFilter, setOpenAdvFilter] = useState(false)
+  const [advFilters, setAdvFilters] = useState<Record<AdvFilterField, string[]>>(EMPTY_ADV_FILTERS)
   const isAdmin = !!useAuthStore(s => s.user)?.is_admin
   const qc = useQueryClient()
 
-  const params: Record<string, unknown> = { page, per_page: 20, search: search || undefined }
+  // "Phân khu quan tâm" là ô nhập tự do nên không có danh sách cố định như dự án — lấy các giá trị
+  // đã từng nhập (trong phạm vi khách đang xem) để hiện checkbox ở sidebar nâng cao, giống hệt cách
+  // làm cho Tòa/Phân khu/Đường bên Kho sản phẩm.
+  const { data: filterOptionsData } = useQuery({
+    queryKey: ['customers-filter-options'],
+    queryFn: () => customersApi.filterOptions(),
+  })
+  const zoneOptions: string[] = filterOptionsData?.data?.zone_preference ?? []
+
+  const { data: usersData } = useQuery({
+    queryKey: ['users-select'],
+    queryFn: () => usersApi.list(),
+  })
+  const staffUsers: User[] = usersData?.data ?? []
+
+  const toggleAdvFilter = (field: AdvFilterField, value: string) => {
+    setAdvFilters(prev => ({
+      ...prev,
+      [field]: prev[field].includes(value) ? prev[field].filter(v => v !== value) : [...prev[field], value],
+    }))
+    setPage(1)
+  }
+  const resetAdvFilters = () => { setAdvFilters(EMPTY_ADV_FILTERS); setPage(1) }
+  const advFilterCount = Object.values(advFilters).reduce((sum, arr) => sum + arr.length, 0)
+
+  const renderAdvFilterSection = (title: string, field: AdvFilterField, options: { value: string; label: string }[]) => (
+    <div className="filter-section">
+      <p className="filter-section-title">{title}</p>
+      {options.map(o => (
+        <label key={o.value} className="filter-checkbox">
+          <input type="checkbox" checked={advFilters[field].includes(o.value)} onChange={() => toggleAdvFilter(field, o.value)} />
+          {o.label}
+        </label>
+      ))}
+    </div>
+  )
+
+  const params: Record<string, unknown> = {
+    page, per_page: 20, search: search || undefined,
+    classification: advFilters.classification.join(',') || undefined,
+    demand_type: advFilters.demand_type.join(',') || undefined,
+    customer_type: advFilters.customer_type.join(',') || undefined,
+    finance_type: advFilters.finance_type.join(',') || undefined,
+    zone_preference: advFilters.zone_preference.join(',') || undefined,
+    deal_status: advFilters.deal_status.join(',') || undefined,
+    property_type_interest: advFilters.property_type_interest.join(',') || undefined,
+    direction_interest: advFilters.direction_interest.join(',') || undefined,
+    updated_by: advFilters.updated_by.join(',') || undefined,
+  }
   if (tab === 'not_connected') params.connection_status = 'not_connected'
   if (tab === 'connected') params.connection_status = 'connected'
   if (tab === 'referrer') params.tab = 'referrer'
@@ -65,7 +150,10 @@ export default function Customers() {
   const total = parseInt(data?.headers?.['x-wp-total'] ?? '0')
   const totalPages = parseInt(data?.headers?.['x-wp-totalpages'] ?? '1')
 
-  const { register, handleSubmit, reset, formState: { errors } } = useForm<FormData>()
+  const { register, handleSubmit, reset, watch, setValue, formState: { errors } } = useForm<FormData>()
+  // Tài chính đổi cả bộ tùy chọn theo Nhu cầu (mua/thuê) — theo dõi để hiện đúng thang tiền bên dưới.
+  const demandType = watch('demand_type')
+  const financeOptions = demandType === 'rent' ? CUSTOMER_FINANCE_RENT_LABELS : CUSTOMER_FINANCE_BUY_LABELS
 
   const saveMutation = useMutation({
     mutationFn: (d: FormData) => editing ? customersApi.update(editing.id, d) : customersApi.create(d),
@@ -87,7 +175,7 @@ export default function Customers() {
     setEditing(c)
     reset({
       code: c.code, full_name: c.full_name, phone: c.phone, email: c.email, source_detail: c.source_detail,
-      connection_status: c.connection_status, verification_status: c.verification_status, classification: c.classification,
+      connection_status: c.connection_status, classification: c.classification,
       demand_type: c.demand_type, customer_type: c.customer_type, finance_type: c.finance_type, zone_preference: c.zone_preference,
       deal_status: c.deal_status, property_type_interest: c.property_type_interest, area_interest: c.area_interest, direction_interest: c.direction_interest,
       notes: c.notes,
@@ -121,7 +209,7 @@ export default function Customers() {
     <div>
       <div className="page-header">
         <h1 className="page-title">Danh sách khách hàng</h1>
-        <button className="btn-primary" onClick={() => { setEditing(null); reset({ connection_status: 'not_connected', verification_status: 'unverified', demand_type: 'buy', deal_status: 'in_progress' }); setOpenForm(true) }}>
+        <button className="btn-primary" onClick={() => { setEditing(null); reset({ connection_status: 'not_connected', demand_type: 'buy', deal_status: 'in_progress' }); setOpenForm(true) }}>
           <Plus size={16} /> Tạo mới
         </button>
       </div>
@@ -141,7 +229,13 @@ export default function Customers() {
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input className="input pl-9 w-52" placeholder="Tìm kiếm" value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} />
         </div>
-        <button className="btn-secondary gap-2"><SlidersHorizontal size={14} /> Bộ lọc / 1</button>
+        <button
+          className={`btn-secondary gap-2 ${advFilterCount > 0 ? '!border-brand !text-brand' : ''}`}
+          onClick={() => setOpenAdvFilter(true)}
+        >
+          <SlidersHorizontal size={14} /> Bộ lọc nâng cao
+          {advFilterCount > 0 && <span className="badge-blue ml-1">{advFilterCount}</span>}
+        </button>
       </div>
 
       <div className="bds-card overflow-hidden">
@@ -182,7 +276,7 @@ export default function Customers() {
                   <td className="table-cell">{c.classification ? <Badge label={LEAD_CLASSIFICATION_LABELS[c.classification] ?? c.classification} color={(LEAD_CLASSIFICATION_COLORS[c.classification] ?? 'gray') as never} /> : <span className="text-gray-400">--</span>}</td>
                   <td className="table-cell text-gray-500">{CUSTOMER_DEMAND_TYPE_LABELS[c.demand_type] ?? c.demand_type ?? '--'}</td>
                   <td className="table-cell text-gray-500">{c.customer_type ? (CUSTOMER_TYPE_LABELS[c.customer_type] ?? c.customer_type) : '--'}</td>
-                  <td className="table-cell text-gray-500">{c.finance_type ? (NEED_FINANCE_TYPE_LABELS[c.finance_type] ?? c.finance_type) : '--'}</td>
+                  <td className="table-cell text-gray-500">{c.finance_type ? (CUSTOMER_FINANCE_BUY_LABELS[c.finance_type] ?? CUSTOMER_FINANCE_RENT_LABELS[c.finance_type] ?? c.finance_type) : '--'}</td>
                   <td className="table-cell text-gray-500">{c.zone_preference || '--'}</td>
                   <td className="table-cell">
                     <Badge label={CUSTOMER_DEAL_STATUS_LABELS[c.deal_status] ?? c.deal_status} color={(CUSTOMER_DEAL_STATUS_COLORS[c.deal_status] ?? 'gray') as never} dot />
@@ -209,6 +303,29 @@ export default function Customers() {
         </div>
         <Pagination page={page} totalPages={totalPages} total={total} perPage={20} onChange={setPage} />
       </div>
+
+      {/* Advanced filter sidebar */}
+      <Drawer
+        open={openAdvFilter}
+        onClose={() => setOpenAdvFilter(false)}
+        title="Bộ lọc nâng cao"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={resetAdvFilters} disabled={advFilterCount === 0}>Xóa tất cả</button>
+            <button className="btn-primary" onClick={() => setOpenAdvFilter(false)}>Xong</button>
+          </>
+        }
+      >
+        {renderAdvFilterSection('Phân loại ưu tiên', 'classification', Object.entries(LEAD_CLASSIFICATION_LABELS).map(([value, label]) => ({ value, label })))}
+        {renderAdvFilterSection('Nhu cầu', 'demand_type', Object.entries(CUSTOMER_DEMAND_TYPE_LABELS).map(([value, label]) => ({ value, label })))}
+        {renderAdvFilterSection('Loại khách', 'customer_type', Object.entries(CUSTOMER_TYPE_LABELS).map(([value, label]) => ({ value, label })))}
+        {renderAdvFilterSection('Tài chính', 'finance_type', Object.entries(CUSTOMER_FINANCE_ALL_LABELS).map(([value, label]) => ({ value, label })))}
+        {renderAdvFilterSection('Phân khu quan tâm', 'zone_preference', zoneOptions.map(v => ({ value: v, label: v })))}
+        {renderAdvFilterSection('Trạng thái', 'deal_status', Object.entries(CUSTOMER_DEAL_STATUS_LABELS).map(([value, label]) => ({ value, label })))}
+        {renderAdvFilterSection('Loại BĐS quan tâm', 'property_type_interest', PROPERTY_TYPE_OPTIONS.map(t => ({ value: t, label: t })))}
+        {renderAdvFilterSection('Hướng quan tâm', 'direction_interest', DIRECTION_OPTIONS.map(d => ({ value: d, label: d })))}
+        {renderAdvFilterSection('Nhân viên cập nhật', 'updated_by', staffUsers.map(u => ({ value: String(u.id), label: u.display_name })))}
+      </Drawer>
 
       {/* Form Modal */}
       <Modal
@@ -244,6 +361,12 @@ export default function Customers() {
             <input className="input" type="email" {...register('email')} placeholder="example@email.com" />
           </div>
           <div>
+            <label className="label">Nhu cầu</label>
+            <select className="input" {...register('demand_type', { onChange: () => setValue('finance_type', '') })}>
+              {Object.entries(CUSTOMER_DEMAND_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+          </div>
+          <div>
             <label className="label">Nguồn chi tiết</label>
             <select className="input" {...register('source_detail')}>
               <option value="">-- Chọn nguồn --</option>
@@ -258,22 +381,10 @@ export default function Customers() {
             </select>
           </div>
           <div>
-            <label className="label">Tình trạng xác thực</label>
-            <select className="input" {...register('verification_status')}>
-              {Object.entries(CUSTOMER_VERIFICATION_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-          </div>
-          <div>
             <label className="label">Phân loại ưu tiên</label>
             <select className="input" {...register('classification')}>
               <option value="">-- Không --</option>
               {Object.entries(LEAD_CLASSIFICATION_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="label">Nhu cầu</label>
-            <select className="input" {...register('demand_type')}>
-              {Object.entries(CUSTOMER_DEMAND_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </div>
           <div>
@@ -284,10 +395,10 @@ export default function Customers() {
             </select>
           </div>
           <div>
-            <label className="label">Tài chính</label>
+            <label className="label">Tài chính {demandType === 'rent' ? '(thuê)' : '(mua)'}</label>
             <select className="input" {...register('finance_type')}>
               <option value="">-- Chưa rõ --</option>
-              {Object.entries(NEED_FINANCE_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              {Object.entries(financeOptions).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </div>
           <div>

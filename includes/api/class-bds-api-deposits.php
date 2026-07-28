@@ -35,7 +35,8 @@ class BDS_API_Deposits extends BDS_API_Base {
             $vals[] = (int) $request->get_param('customer_id');
         }
 
-        $resp = $this->paginate($request, 'bds_deposits', $where, $vals, 'ORDER BY created_at DESC');
+        // Cọc vừa cập nhật đẩy lên đầu, cọc cũ không đụng tới vẫn còn nguyên bên dưới.
+        $resp = $this->paginate($request, 'bds_deposits', $where, $vals, 'ORDER BY updated_at DESC');
         $data = array_map(function ($item) {
             global $wpdb;
             if (!empty($item['customer_id'])) {
@@ -113,10 +114,11 @@ class BDS_API_Deposits extends BDS_API_Base {
         foreach (['customer_id', 'property_id', 'assigned_to', 'support_person'] as $f) {
             if ($request->has_param($f)) $data[$f] = (int) $request->get_param($f) ?: null;
         }
+        $changes = $this->diff_changes($existing, $data);
         $data['updated_at'] = current_time('mysql');
 
         $wpdb->update($wpdb->prefix . 'bds_deposits', $data, ['id' => $id]);
-        BDS_Activity_Logger::log_update('deposit', $id, $existing->name);
+        BDS_Activity_Logger::log_update('deposit', $id, $existing->name, $changes);
 
         $item = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_deposits WHERE id = %d", $id));
         return new WP_REST_Response($this->format_item($item));

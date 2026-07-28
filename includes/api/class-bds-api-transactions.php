@@ -36,7 +36,8 @@ class BDS_API_Transactions extends BDS_API_Base {
             $vals[] = "%$search%";
         }
 
-        $resp = $this->paginate($request, 'bds_transactions', $where, $vals, 'ORDER BY created_at DESC');
+        // Giao dịch vừa cập nhật đẩy lên đầu, giao dịch cũ không đụng tới vẫn còn nguyên bên dưới.
+        $resp = $this->paginate($request, 'bds_transactions', $where, $vals, 'ORDER BY updated_at DESC');
         $data = array_map(function ($item) {
             global $wpdb;
             if (!empty($item['customer_id'])) {
@@ -120,10 +121,11 @@ class BDS_API_Transactions extends BDS_API_Base {
         foreach (['customer_id', 'property_id', 'assigned_to', 'inspector'] as $f) {
             if ($request->has_param($f)) $data[$f] = (int) $request->get_param($f) ?: null;
         }
+        $changes = $this->diff_changes($existing, $data);
         $data['updated_at'] = current_time('mysql');
 
         $wpdb->update($wpdb->prefix . 'bds_transactions', $data, ['id' => $id]);
-        BDS_Activity_Logger::log_update('transaction', $id, $existing->name);
+        BDS_Activity_Logger::log_update('transaction', $id, $existing->name, $changes);
 
         $item = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_transactions WHERE id = %d", $id));
         return new WP_REST_Response($this->format_item($item));

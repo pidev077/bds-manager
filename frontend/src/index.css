@@ -157,6 +157,18 @@
   .filter-checkbox {
     @apply flex items-center gap-2 py-1 text-sm text-gray-700 cursor-pointer select-none;
   }
+
+  .filter-pill-grid {
+    @apply grid grid-cols-3 gap-2 mb-3;
+  }
+
+  .filter-pill {
+    @apply px-2 py-2 rounded-md text-xs font-medium text-center border border-gray-200 bg-white text-gray-600 cursor-pointer hover:border-gray-300 hover:bg-gray-50 transition-colors;
+  }
+
+  .filter-pill.active {
+    @apply bg-brand/10 border-brand text-brand;
+  }
 }
 
 @keyframes drawer-in {

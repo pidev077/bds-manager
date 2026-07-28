@@ -74,6 +74,44 @@ abstract class BDS_API_Base {
         }
     }
 
+    // Tách giá trị query param dạng "a,b,c" (sidebar Bộ lọc nâng cao gửi lên khi check nhiều ô) thành
+    // mảng đã làm sạch. 1 giá trị đơn (từ bộ lọc nhanh) vẫn hoạt động bình thường. Dùng chung cho mọi
+    // module có sidebar lọc nâng cao (xem add_in_where ngay dưới).
+    protected function split_list($raw, bool $as_int = false): array {
+        if ($raw === null || $raw === '') return [];
+        $parts = explode(',', (string) $raw);
+        $parts = $as_int ? array_map('intval', $parts) : array_map('sanitize_text_field', $parts);
+        return array_values(array_filter($parts, fn($v) => $v !== '' && $v !== 0));
+    }
+
+    protected function add_in_where(array &$where, array &$vals, string $column, $raw, string $placeholder = '%s', bool $as_int = false): void {
+        $list = $this->split_list($raw, $as_int);
+        if (empty($list)) return;
+        $placeholders = implode(',', array_fill(0, count($list), $placeholder));
+        $where[] = "{$column} IN ({$placeholders})";
+        $vals = array_merge($vals, $list);
+    }
+
+    // So sánh dữ liệu cũ ($existing, 1 dòng từ DB) với $data (các field vừa submit, đã sanitize) để
+    // biết chính xác nhân viên vừa đổi field nào — dùng ghi kèm vào Nhật ký hoạt động (xem
+    // BDS_Activity_Logger::log_update) để admin xem lại được giá trị cũ/mới, không cần bảng lịch sử
+    // riêng. $wpdb trả mọi cột về string nên số phải so sánh dạng số, tránh báo sai lệch do khác kiểu
+    // (VD 0 vs "0.00").
+    protected function diff_changes($existing, array $data): array {
+        $ignore = ['updated_by', 'updated_at', 'created_by', 'created_at', 'status_updated_at'];
+        $changes = [];
+        foreach ($data as $key => $new_value) {
+            if (in_array($key, $ignore, true)) continue;
+            $old_value = $existing->$key ?? null;
+            $equal = (is_numeric($old_value) && is_numeric($new_value))
+                ? (float) $old_value === (float) $new_value
+                : (string) $old_value === (string) $new_value;
+            if ($equal) continue;
+            $changes[$key] = ['old' => $old_value, 'new' => $new_value];
+        }
+        return $changes;
+    }
+
     protected function can_access_record($row): bool {
         $uid = get_current_user_id();
         if (BDS_Roles::is_admin($uid) || BDS_Roles::is_manager($uid)) return true;

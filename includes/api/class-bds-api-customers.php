@@ -14,6 +14,28 @@ class BDS_API_Customers extends BDS_API_Base {
             ['methods' => 'PUT',    'callback' => [$this, 'update_item'], 'permission_callback' => [$this, 'permission_callback']],
             ['methods' => 'DELETE', 'callback' => [$this, 'delete_item'], 'permission_callback' => [$this, 'permission_callback']],
         ]);
+        register_rest_route($ns, '/customers/filter-options', [
+            ['methods' => 'GET', 'callback' => [$this, 'get_filter_options'], 'permission_callback' => [$this, 'permission_callback']],
+        ]);
+    }
+
+    // "Phân khu quan tâm" là ô nhập tự do trên form (không phải select cố định) nhưng lặp lại giữa
+    // nhiều khách cùng quan tâm 1 khu — sidebar Bộ lọc nâng cao cần danh sách giá trị đã từng nhập để
+    // hiện dạng checkbox, giống hệt cách làm cho Tòa/Phân khu/Đường bên Kho sản phẩm. Chỉ lấy trong
+    // phạm vi khách nhân viên được xem (giống get_items) để không lộ dữ liệu của người khác.
+    public function get_filter_options(): WP_REST_Response {
+        global $wpdb;
+        $table = $wpdb->prefix . 'bds_customers';
+        $uid   = get_current_user_id();
+
+        $where = '1=1';
+        if (!BDS_Roles::is_admin($uid) && !BDS_Roles::is_manager($uid)) {
+            $where .= $wpdb->prepare(' AND (assigned_to = %d OR created_by = %d)', $uid, $uid);
+        }
+
+        $zones = $wpdb->get_col("SELECT DISTINCT zone_preference FROM {$table} WHERE {$where} AND zone_preference != '' ORDER BY zone_preference ASC LIMIT 200");
+
+        return new WP_REST_Response(['zone_preference' => $zones]);
     }
 
     protected function can_view_customer($customer): bool {
@@ -42,10 +64,17 @@ class BDS_API_Customers extends BDS_API_Base {
             $vals    = array_merge($vals, ["%$search%", "%$search%", "%$search%"]);
         }
 
-        foreach (['connection_status', 'verification_status', 'classification'] as $f) {
-            $v = $request->get_param($f);
-            if ($v !== null && $v !== '') { $where[] = "{$f} = %s"; $vals[] = sanitize_text_field($v); }
+        // connection_status chỉ nhận 1 giá trị (điều khiển bởi tab đầu trang), các field còn lại nhận
+        // nhiều giá trị cách nhau bởi dấu phẩy (sidebar Bộ lọc nâng cao, check nhiều ô cùng lúc).
+        $connection_status = sanitize_text_field($request->get_param('connection_status') ?? '');
+        if ($connection_status !== '') {
+            $where[] = 'connection_status = %s';
+            $vals[]  = $connection_status;
         }
+        foreach (['classification', 'demand_type', 'customer_type', 'finance_type', 'deal_status', 'property_type_interest', 'direction_interest', 'zone_preference'] as $f) {
+            $this->add_in_where($where, $vals, $f, $request->get_param($f));
+        }
+        $this->add_in_where($where, $vals, 'updated_by', $request->get_param('updated_by'), '%d', true);
 
         if ($request->get_param('tab') === 'referrer') {
             $where[] = 'referrer_id IS NOT NULL AND referrer_id > 0';
@@ -53,7 +82,9 @@ class BDS_API_Customers extends BDS_API_Base {
 
         BDS_Activity_Logger::log_view('customer');
 
-        $resp = $this->paginate($request, 'bds_customers', $where, $vals, 'ORDER BY created_at DESC');
+        // Khách vừa được nhân viên cập nhật đẩy lên đầu danh sách, khách cũ không đụng tới vẫn còn
+        // nguyên bên dưới (không xóa/ẩn) — sort theo updated_at thay vì created_at.
+        $resp = $this->paginate($request, 'bds_customers', $where, $vals, 'ORDER BY updated_at DESC');
         $data = $resp->get_data();
 
         // Enrich with assigned user name, người cập nhật gần nhất, và referrer name
@@ -165,11 +196,13 @@ class BDS_API_Customers extends BDS_API_Base {
         if ($request->has_param('consent_status')) $data['consent_status'] = (int) $request->get_param('consent_status');
         if ($request->has_param('assigned_to')) $data['assigned_to'] = (int) $request->get_param('assigned_to');
         if ($request->has_param('referrer_id')) $data['referrer_id'] = (int) $request->get_param('referrer_id') ?: null;
+        $changes = $this->diff_changes($existing, $data);
+
         $data['updated_by'] = get_current_user_id();
         $data['updated_at'] = current_time('mysql');
 
         $wpdb->update($wpdb->prefix . 'bds_customers', $data, ['id' => $id]);
-        BDS_Activity_Logger::log_update('customer', $id, $existing->full_name);
+        BDS_Activity_Logger::log_update('customer', $id, $existing->full_name, $changes);
 
         $item = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_customers WHERE id = %d", $id));
         return new WP_REST_Response($this->format_item($item));

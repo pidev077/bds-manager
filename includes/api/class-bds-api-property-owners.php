@@ -37,7 +37,8 @@ class BDS_API_Property_Owners extends BDS_API_Base {
             $vals = array_merge($vals, $search_vals);
         }
 
-        $resp = $this->paginate($request, 'bds_property_owners', $where, $vals, 'ORDER BY created_at DESC');
+        // Chủ nhà vừa cập nhật đẩy lên đầu, chủ nhà cũ không đụng tới vẫn còn nguyên bên dưới.
+        $resp = $this->paginate($request, 'bds_property_owners', $where, $vals, 'ORDER BY updated_at DESC');
         $data = array_map(function ($item) {
             global $wpdb;
             if (!empty($item['property_id'])) {
@@ -111,10 +112,11 @@ class BDS_API_Property_Owners extends BDS_API_Base {
         foreach (['property_id', 'assigned_to'] as $f) {
             if ($request->has_param($f)) $data[$f] = (int) $request->get_param($f) ?: null;
         }
+        $changes = $this->diff_changes($existing, $data);
         $data['updated_at'] = current_time('mysql');
 
         $wpdb->update($wpdb->prefix . 'bds_property_owners', $data, ['id' => $id]);
-        BDS_Activity_Logger::log_update('property_owner', $id, $existing->owner_name);
+        BDS_Activity_Logger::log_update('property_owner', $id, $existing->owner_name, $changes);
 
         $item = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_property_owners WHERE id = %d", $id));
         return new WP_REST_Response($this->format_item($item));

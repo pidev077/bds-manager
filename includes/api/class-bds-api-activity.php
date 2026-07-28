@@ -38,6 +38,13 @@ class BDS_API_Activity extends BDS_API_Base {
             $vals[]  = sanitize_text_field($request->get_param('object_type'));
         }
 
+        // Cho phép admin tra lịch sử cập nhật của đúng 1 bản ghi cụ thể (VD 1 căn nhà bán), thay vì
+        // phải lọc theo object_type rồi dò tay trong danh sách.
+        if ($request->get_param('object_id')) {
+            $where[] = 'l.object_id = %d';
+            $vals[]  = (int) $request->get_param('object_id');
+        }
+
         if ($request->get_param('date_from')) {
             $where[] = 'l.created_at >= %s';
             $vals[]  = sanitize_text_field($request->get_param('date_from')) . ' 00:00:00';
@@ -71,6 +78,10 @@ class BDS_API_Activity extends BDS_API_Base {
             $item->user_id    = (int) $item->user_id;
             $item->object_id  = (int) $item->object_id;
             $item->action_label = BDS_Activity_Logger::get_action_label($item->action);
+            // metadata lưu dạng JSON string (xem BDS_Activity_Logger::log) — decode sẵn để frontend
+            // hiện trực tiếp changes.field.old/new mà không phải tự JSON.parse.
+            $decoded = $item->metadata ? json_decode($item->metadata, true) : null;
+            $item->metadata = is_array($decoded) ? $decoded : null;
             return $item;
         }, $items);
 

@@ -39,12 +39,17 @@ class BDS_Activity_Logger {
         );
     }
 
-    public static function log_update(string $object_type, int $object_id, string $label = ''): int {
+    // $changes (từ BDS_API_Base::diff_changes) là mảng ['field' => ['old' => .., 'new' => ..]] — lưu
+    // thẳng vào cột metadata (JSON) để trang Nhật ký hoạt động hiện được nhân viên vừa đổi field nào,
+    // giá trị cũ/mới ra sao, không cần bảng lịch sử riêng. Vẫn ghi log kể cả khi $changes rỗng (giữ
+    // hành vi cũ — có request PUT là có log), chỉ khác là có kèm chi tiết khi thực sự có field đổi.
+    public static function log_update(string $object_type, int $object_id, string $label = '', array $changes = []): int {
         return self::log(
             "update_{$object_type}",
             "Cập nhật {$object_type}" . ($label ? ": {$label}" : ''),
             $object_type,
-            $object_id
+            $object_id,
+            !empty($changes) ? ['changes' => $changes] : []
         );
     }
 
@@ -97,6 +102,9 @@ class BDS_Activity_Logger {
             'create_transaction' => 'Tạo giao dịch',
             'update_transaction' => 'Cập nhật giao dịch',
             'delete_transaction' => 'Xóa giao dịch',
+            'create_property_owner' => 'Thêm chủ nhà',
+            'update_property_owner' => 'Cập nhật chủ nhà',
+            'delete_property_owner' => 'Xóa chủ nhà',
             'view_property'      => 'Xem nhà bán',
             'view_customer'      => 'Xem khách hàng',
             'view_transaction'   => 'Xem giao dịch',

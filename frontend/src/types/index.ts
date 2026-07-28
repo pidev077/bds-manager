@@ -247,18 +247,6 @@ export const LEAD_CLASSIFICATION_COLORS: Record<string, string> = {
   normal: 'gray',
 }
 
-export const CUSTOMER_VERIFICATION_LABELS: Record<string, string> = {
-  unverified: 'Chưa xác minh',
-  verifying: 'Đang xác minh',
-  verified: 'Đã xác minh',
-}
-
-export const CUSTOMER_VERIFICATION_COLORS: Record<string, string> = {
-  unverified: 'gray',
-  verifying: 'yellow',
-  verified: 'green',
-}
-
 // ─── Need ─────────────────────────────────────────────────────────────────────
 export interface Need {
   id: number
@@ -482,6 +470,7 @@ export interface ActivityLog {
   description: string
   ip_address: string
   created_at: string
+  metadata?: { changes?: Record<string, { old: unknown; new: unknown }> } | null
 }
 
 // ─── Notification ─────────────────────────────────────────────────────────────

@@ -60,7 +60,8 @@ class BDS_API_Needs extends BDS_API_Base {
             $vals[]  = (int) $request->get_param('assigned_to');
         }
 
-        $resp = $this->paginate($request, 'bds_needs', $where, $vals, 'ORDER BY created_at DESC');
+        // Nhu cầu vừa cập nhật đẩy lên đầu, nhu cầu cũ không đụng tới vẫn còn nguyên bên dưới.
+        $resp = $this->paginate($request, 'bds_needs', $where, $vals, 'ORDER BY updated_at DESC');
         $data = array_map(function ($item) {
             if (!empty($item['customer_id'])) {
                 global $wpdb;
@@ -148,10 +149,11 @@ class BDS_API_Needs extends BDS_API_Base {
         }
         if ($request->has_param('score')) $data['score'] = (int) $request->get_param('score');
         if ($request->has_param('assigned_to')) $data['assigned_to'] = (int) $request->get_param('assigned_to');
+        $changes = $this->diff_changes($existing, $data);
         $data['updated_at'] = current_time('mysql');
 
         $wpdb->update($wpdb->prefix . 'bds_needs', $data, ['id' => $id]);
-        BDS_Activity_Logger::log_update('need', $id, $existing->title ?: "NCD-$id");
+        BDS_Activity_Logger::log_update('need', $id, $existing->title ?: "NCD-$id", $changes);
 
         $item = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_needs WHERE id = %d", $id));
         return new WP_REST_Response($this->format_item($item));

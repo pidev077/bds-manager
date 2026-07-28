@@ -19,6 +19,15 @@ class BDS_API_Properties extends BDS_API_Base {
         register_rest_route($ns, '/properties/check-unit-number', [
             ['methods' => 'GET', 'callback' => [$this, 'check_unit_number'], 'permission_callback' => [$this, 'permission_callback']],
         ]);
+        register_rest_route($ns, '/properties/filter-options', [
+            ['methods' => 'GET', 'callback' => [$this, 'get_filter_options'], 'permission_callback' => [$this, 'permission_callback']],
+        ]);
+        register_rest_route($ns, '/properties/updated-today-counts', [
+            ['methods' => 'GET', 'callback' => [$this, 'get_updated_today_counts'], 'permission_callback' => [$this, 'permission_callback']],
+        ]);
+        register_rest_route($ns, '/properties/mark-updated-seen', [
+            ['methods' => 'POST', 'callback' => [$this, 'mark_updated_seen'], 'permission_callback' => [$this, 'permission_callback']],
+        ]);
         register_rest_route($ns, '/properties/(?P<id>\d+)/similar', [
             ['methods' => 'GET', 'callback' => [$this, 'get_similar_items'], 'permission_callback' => [$this, 'permission_callback']],
         ]);
@@ -45,9 +54,10 @@ class BDS_API_Properties extends BDS_API_Base {
 
         // Mỗi field nhận 1 giá trị (từ các bộ lọc nhanh) hoặc nhiều giá trị cách nhau bởi dấu phẩy
         // (từ sidebar Bộ lọc nâng cao, check nhiều ô cùng lúc) — đều lọc theo IN (...) cho thống nhất.
-        foreach (['status', 'project_name', 'property_type', 'fund_type', 'view_type', 'direction', 'balcony_direction', 'standard', 'tag'] as $f) {
+        foreach (['status', 'project_name', 'property_type', 'fund_type', 'view_type', 'direction', 'balcony_direction', 'standard', 'tag', 'block', 'zone', 'road'] as $f) {
             $this->add_in_where($where, $vals, $f, $request->get_param($f));
         }
+        $this->add_in_where($where, $vals, 'updated_by', $request->get_param('updated_by'), '%d', true);
 
         // "Bán"/"Cho thuê" là 2 tab lọc chính ở Kho sản phẩm — 1 căn "bán và cho thuê" (both) phải
         // xuất hiện ở cả 2 tab, nên lọc theo IN (...) chứ không phải so khớp tuyệt đối.
@@ -74,8 +84,8 @@ class BDS_API_Properties extends BDS_API_Base {
             $vals[]  = $today;
         }
 
-        $this->add_in_where($where, $vals, 'bedrooms', $request->get_param('bedrooms'), '%d', true);
-        $this->add_in_where($where, $vals, 'bathrooms', $request->get_param('bathrooms'), '%d', true);
+        $this->add_room_count_where($where, $vals, 'bedrooms', $request->get_param('bedrooms'));
+        $this->add_room_count_where($where, $vals, 'bathrooms', $request->get_param('bathrooms'));
 
         if ($request->get_param('price_min') !== null && $request->get_param('price_min') !== '') {
             $where[] = 'price >= %f';
@@ -110,7 +120,9 @@ class BDS_API_Properties extends BDS_API_Base {
             $vals = array_merge($vals, $contact_statuses);
         }
 
-        $sort  = in_array($request->get_param('sort'), ['price', 'area_gross', 'created_at', 'updated_at']) ? $request->get_param('sort') : 'created_at';
+        // Mặc định sắp theo updated_at: căn vừa được nhân viên cập nhật đẩy lên đầu danh sách, căn cũ
+        // không đụng tới vẫn còn nguyên bên dưới (không xóa/ẩn).
+        $sort  = in_array($request->get_param('sort'), ['price', 'area_gross', 'created_at', 'updated_at']) ? $request->get_param('sort') : 'updated_at';
         $order = strtoupper($request->get_param('order') ?? 'DESC') === 'ASC' ? 'ASC' : 'DESC';
 
         BDS_Activity_Logger::log_view('property');
@@ -120,21 +132,101 @@ class BDS_API_Properties extends BDS_API_Base {
         return $resp;
     }
 
-    // Tách giá trị query param dạng "a,b,c" (sidebar Bộ lọc nâng cao gửi lên khi check nhiều ô)
-    // thành mảng đã làm sạch. 1 giá trị đơn (từ bộ lọc nhanh) vẫn hoạt động bình thường.
-    private function split_list($raw, bool $as_int = false): array {
-        if ($raw === null || $raw === '') return [];
-        $parts = explode(',', (string) $raw);
-        $parts = $as_int ? array_map('intval', $parts) : array_map('sanitize_text_field', $parts);
-        return array_values(array_filter($parts, fn($v) => $v !== '' && $v !== 0));
+    // "Tòa"/"Phân khu"/"Đường" là 3 ô nhập tự do trên form (không phải select cố định như dự án),
+    // nhưng lại lặp lại giữa nhiều căn cùng khu — sidebar Bộ lọc nâng cao cần danh sách giá trị đã
+    // từng nhập để hiện dạng checkbox thay vì bắt gõ tay. Chỉ lấy trong phạm vi phân khúc nhân viên
+    // được xem, giống hệt get_items, để không lộ tên tòa/đường thuộc phân khúc mình không phụ trách.
+    public function get_filter_options(): WP_REST_Response {
+        global $wpdb;
+        $table = $wpdb->prefix . 'bds_properties';
+
+        $where = '1=1';
+        $segment_where = BDS_Roles::segment_where_clause('listing_type');
+        if ($segment_where !== '') $where .= " AND {$segment_where}";
+
+        $distinct = function (string $column) use ($wpdb, $table, $where): array {
+            return $wpdb->get_col("SELECT DISTINCT {$column} FROM {$table} WHERE {$where} AND {$column} != '' ORDER BY {$column} ASC LIMIT 200");
+        };
+
+        return new WP_REST_Response([
+            'block' => $distinct('block'),
+            'zone'  => $distinct('zone'),
+            'road'  => $distinct('road'),
+        ]);
     }
 
-    private function add_in_where(array &$where, array &$vals, string $column, $raw, string $placeholder = '%s', bool $as_int = false): void {
-        $list = $this->split_list($raw, $as_int);
-        if (empty($list)) return;
-        $placeholders = implode(',', array_fill(0, count($list), $placeholder));
-        $where[] = "{$column} IN ({$placeholders})";
-        $vals = array_merge($vals, $list);
+    // Số nhỏ hiện cạnh tab "Bán"/"Cho thuê" — báo cho cả team biết có căn vừa được ai đó cập nhật
+    // (kể cả tự tạo mới, vì lúc tạo updated_at = created_at) mà không cần mở từng căn ra xem. Đếm theo
+    // mốc "lần cuối CHÍNH nhân viên này xem tab đó" (user meta, xem mark_updated_seen) chứ không phải
+    // mốc chung cho cả hệ thống — mỗi người bấm vào tab nào thì số của riêng tab đó mới biến mất với
+    // họ, người khác chưa xem vẫn thấy số như cũ. Chưa từng xem thì mặc định tính từ đầu ngày hôm nay.
+    public function get_updated_today_counts(): WP_REST_Response {
+        global $wpdb;
+        $table = $wpdb->prefix . 'bds_properties';
+        $uid = get_current_user_id();
+        $today_start = current_time('Y-m-d') . ' 00:00:00';
+
+        $sale_since = get_user_meta($uid, 'bds_properties_seen_sale_at', true) ?: $today_start;
+        $rent_since = get_user_meta($uid, 'bds_properties_seen_rent_at', true) ?: $today_start;
+
+        $segment_where = BDS_Roles::segment_where_clause('listing_type');
+        $scope = $segment_where !== '' ? " AND {$segment_where}" : '';
+
+        $sale = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM {$table} WHERE listing_type IN ('sale','both') AND updated_at > %s{$scope}",
+            $sale_since
+        ));
+        $rent = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM {$table} WHERE listing_type IN ('rent','both') AND updated_at > %s{$scope}",
+            $rent_since
+        ));
+
+        return new WP_REST_Response(['sale' => $sale, 'rent' => $rent]);
+    }
+
+    // Nhân viên bấm vào tab "Bán"/"Cho thuê" để xem thì coi như đã đọc — ghi lại thời điểm này (riêng
+    // theo từng người) để get_updated_today_counts() không đếm lại những thay đổi họ đã xem rồi.
+    public function mark_updated_seen(WP_REST_Request $request): WP_REST_Response|WP_Error {
+        $type = sanitize_text_field($request->get_param('listing_type') ?? '');
+        if (!in_array($type, ['sale', 'rent'], true)) return $this->bad_request('listing_type không hợp lệ');
+
+        update_user_meta(get_current_user_id(), "bds_properties_seen_{$type}_at", current_time('mysql'));
+        return new WP_REST_Response(['ok' => true]);
+    }
+
+    // Nhà phố có thể có nhiều phòng ngủ/toilet hơn hẳn căn hộ, nên bộ lọc nâng cao có thêm mốc "N+"
+    // (VD "6+") bên cạnh các số lẻ — khác add_in_where thông thường vì "N+" cần so sánh >= chứ không
+    // khớp tuyệt đối. Gộp cả 2 dạng vào một cụm OR duy nhất.
+    private function add_room_count_where(array &$where, array &$vals, string $column, $raw): void {
+        if ($raw === null || $raw === '') return;
+
+        $exact = [];
+        $min_plus = null;
+        foreach (explode(',', (string) $raw) as $part) {
+            $part = trim($part);
+            if ($part === '') continue;
+            if (substr($part, -1) === '+') {
+                $n = (int) substr($part, 0, -1);
+                if ($n > 0 && ($min_plus === null || $n < $min_plus)) $min_plus = $n;
+            } else {
+                $n = (int) $part;
+                if ($n > 0) $exact[] = $n;
+            }
+        }
+
+        $clauses = [];
+        if (!empty($exact)) {
+            $placeholders = implode(',', array_fill(0, count($exact), '%d'));
+            $clauses[] = "{$column} IN ({$placeholders})";
+            $vals = array_merge($vals, $exact);
+        }
+        if ($min_plus !== null) {
+            $clauses[] = "{$column} >= %d";
+            $vals[] = $min_plus;
+        }
+        if (!empty($clauses)) {
+            $where[] = '(' . implode(' OR ', $clauses) . ')';
+        }
     }
 
     public function get_item(WP_REST_Request $request): WP_REST_Response|WP_Error {
@@ -496,11 +588,13 @@ class BDS_API_Properties extends BDS_API_Base {
             return $this->conflict($this->cross_type_message($cross), ['mergeable' => true, 'property' => $property]);
         }
 
+        $changes = $this->diff_changes($existing, $data);
+
         $data['updated_by'] = get_current_user_id();
         $data['updated_at'] = current_time('mysql');
 
         $wpdb->update($wpdb->prefix . 'bds_properties', $data, ['id' => $id]);
-        BDS_Activity_Logger::log_update('property', $id, $existing->title);
+        BDS_Activity_Logger::log_update('property', $id, $existing->title, $changes);
 
         $this->upsert_owner($id, $request);
 

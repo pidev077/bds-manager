@@ -73,6 +73,9 @@ export const propertiesApi = {
   similar: (id: number) => api.get(`/properties/${id}/similar`),
   sameOwner: (id: number) => api.get(`/properties/${id}/same-owner`),
   checkUnitNumber: (params: { unit_number: string; listing_type: string; exclude_id?: number }) => api.get('/properties/check-unit-number', { params }),
+  filterOptions: () => api.get('/properties/filter-options'),
+  updatedTodayCounts: () => api.get('/properties/updated-today-counts'),
+  markUpdatedSeen: (listing_type: 'sale' | 'rent') => api.post('/properties/mark-updated-seen', { listing_type }),
   create: (data: unknown) => api.post('/properties', data),
   update: (id: number, data: unknown) => api.put(`/properties/${id}`, data),
   delete: (id: number) => api.delete(`/properties/${id}`),
@@ -89,6 +92,7 @@ export const customersApi = {
   create: (data: unknown) => api.post('/customers', data),
   update: (id: number, data: unknown) => api.put(`/customers/${id}`, data),
   delete: (id: number) => api.delete(`/customers/${id}`),
+  filterOptions: () => api.get('/customers/filter-options'),
 }
 
 // ─── Needs ────────────────────────────────────────────────────────────────────

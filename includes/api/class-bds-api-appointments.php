@@ -124,10 +124,11 @@ class BDS_API_Appointments extends BDS_API_Base {
         if (isset($data['status']) && $data['status'] !== $existing->status) {
             $data['status_updated_at'] = current_time('mysql');
         }
+        $changes = $this->diff_changes($existing, $data);
         $data['updated_at'] = current_time('mysql');
 
         $wpdb->update($wpdb->prefix . 'bds_appointments', $data, ['id' => $id]);
-        BDS_Activity_Logger::log_update('appointment', $id);
+        BDS_Activity_Logger::log_update('appointment', $id, '', $changes);
 
         $item = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_appointments WHERE id = %d", $id));
         return new WP_REST_Response($this->format_item($item));

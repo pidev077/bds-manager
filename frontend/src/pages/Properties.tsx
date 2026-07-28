@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Plus, Search, ChevronRight, ChevronLeft, Link2, ShoppingCart, ImagePlus, X, SlidersHorizontal, Crown } from 'lucide-react'
-import { propertiesApi, customersApi, cartApi, projectsApi, parseError, getMergeableProperty } from '@/lib/api'
+import { Plus, Search, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, Link2, ShoppingCart, ImagePlus, X, SlidersHorizontal, Crown } from 'lucide-react'
+import { propertiesApi, customersApi, cartApi, projectsApi, usersApi, parseError, getMergeableProperty } from '@/lib/api'
 import { useAuthStore } from '@/store/authStore'
 import { formatArea, formatCurrency, formatDate, formatTime } from '@/lib/utils'
-import type { Property, Customer, Project } from '@/types'
+import type { Property, Customer, Project, User } from '@/types'
 import { PROPERTY_STATUS_LABELS, PROPERTY_STATUS_COLORS, CONTACT_STATUS_LABELS, PROPERTY_TAG_LABELS, STANDARD_OPTIONS, LISTING_TYPE_LABELS, LEGAL_STATUS_LABELS, getPropertyStatusLabel, COMMISSION_TYPE_LABELS, formatCommission, PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
 import LoadingState from '@/components/ui/LoadingState'
@@ -37,15 +37,42 @@ const AREA_RANGES = [
   { label: 'Trên 120m²', min: 120, max: undefined },
 ]
 
+// Bảng giá/diện tích chi tiết hơn cho sidebar Bộ lọc nâng cao — chia nhỏ mốc hơn ô lọc nhanh ở đầu
+// trang để phù hợp việc so sánh nhiều căn nhà phố/đất nền có biên độ giá trải dài (VD 3-20 tỷ).
+const ADV_PRICE_RANGES = [
+  { label: 'Dưới 3 tỷ', min: undefined, max: 3_000_000_000 },
+  { label: '3 - 5 tỷ', min: 3_000_000_000, max: 5_000_000_000 },
+  { label: '5 - 7 tỷ', min: 5_000_000_000, max: 7_000_000_000 },
+  { label: '7 - 10 tỷ', min: 7_000_000_000, max: 10_000_000_000 },
+  { label: '10 - 15 tỷ', min: 10_000_000_000, max: 15_000_000_000 },
+  { label: '15 - 20 tỷ', min: 15_000_000_000, max: 20_000_000_000 },
+  { label: 'Trên 20 tỷ', min: 20_000_000_000, max: undefined },
+]
+
+const ADV_AREA_RANGES = [
+  { label: 'Dưới 50m²', min: undefined, max: 50 },
+  { label: '50 - 100m²', min: 50, max: 100 },
+  { label: '100 - 150m²', min: 100, max: 150 },
+  { label: '150 - 300m²', min: 150, max: 300 },
+  { label: '300 - 500m²', min: 300, max: 500 },
+  { label: 'Trên 500m²', min: 500, max: undefined },
+]
+
+// So khớp 2 số float từ preset (có thể undefined) với giá trị đang chọn để tô sáng đúng ô đang active.
+const rangeMatches = (min?: number, max?: number, selMin?: number, selMax?: number) => selMin === min && selMax === max
+
 // Các tiêu chí "lọc sâu" chưa có ô lọc riêng ở đầu trang — gom vào sidebar Bộ lọc nâng cao,
 // mỗi tiêu chí cho check nhiều giá trị cùng lúc (VD: tick cả "Liền kề" và "Biệt thự").
-type AdvFilterField = 'project_name' | 'standard' | 'tag' | 'contact_status' | 'direction' | 'balcony_direction' | 'bedrooms' | 'bathrooms'
+type AdvFilterField = 'project_name' | 'standard' | 'tag' | 'contact_status' | 'direction' | 'balcony_direction' | 'bedrooms' | 'bathrooms' | 'block' | 'zone' | 'road' | 'updated_by'
 
 const EMPTY_ADV_FILTERS: Record<AdvFilterField, string[]> = {
   project_name: [], standard: [], tag: [], contact_status: [], direction: [], balcony_direction: [], bedrooms: [], bathrooms: [],
+  block: [], zone: [], road: [], updated_by: [],
 }
 
-const ROOM_COUNT_OPTIONS = ['1', '2', '3', '4', '5']
+// Nhà phố thường có nhiều phòng ngủ/toilet hơn căn hộ — thêm mốc "6+" gộp mọi giá trị từ 6 trở lên
+// thay vì liệt kê từng số, backend hiểu "6+" là bedrooms/bathrooms >= 6 (xem add_room_count_where).
+const ROOM_COUNT_OPTIONS = ['1', '2', '3', '4', '5', '6+']
 
 type FormData = {
   title: string; project_name: string; block: string; zone: string; floor: string
@@ -90,6 +117,15 @@ export default function Properties() {
   const [typeTab, setTypeTab] = useState('all')
   const [openAdvFilter, setOpenAdvFilter] = useState(false)
   const [advFilters, setAdvFilters] = useState<Record<AdvFilterField, string[]>>(EMPTY_ADV_FILTERS)
+  // Giá/diện tích trong sidebar nâng cao: chọn preset hay gõ tay đều ghi vào cùng 1 cặp state
+  // (số VNĐ/m² thực) — bấm preset tự điền vào 2 ô "Tối thiểu"/"Tối đa", gõ tay cũng cập nhật luôn
+  // trạng thái active của preset (khớp đúng min/max mới tô sáng), khỏi phải đồng bộ 2 nơi.
+  const [advPriceMin, setAdvPriceMin] = useState<number | undefined>(undefined)
+  const [advPriceMax, setAdvPriceMax] = useState<number | undefined>(undefined)
+  const [advAreaMin, setAdvAreaMin] = useState<number | undefined>(undefined)
+  const [advAreaMax, setAdvAreaMax] = useState<number | undefined>(undefined)
+  const [priceSectionOpen, setPriceSectionOpen] = useState(true)
+  const [areaSectionOpen, setAreaSectionOpen] = useState(true)
   const [openForm, setOpenForm] = useState(false)
   const [editing, setEditing] = useState<Property | null>(null)
   const [deleteId, setDeleteId] = useState<number | null>(null)
@@ -118,6 +154,39 @@ export default function Properties() {
     queryFn: () => projectsApi.list(),
   })
   const projects: Project[] = projectsData?.data ?? []
+
+  // Tòa/Phân khu/Đường là ô nhập tự do trên form nên không có danh sách cố định như Dự án — lấy
+  // các giá trị đã từng nhập (trong phạm vi phân khúc đang xem) để hiện checkbox ở sidebar nâng cao.
+  const { data: filterOptionsData } = useQuery({
+    queryKey: ['properties-filter-options'],
+    queryFn: () => propertiesApi.filterOptions(),
+  })
+  const blockOptions: string[] = filterOptionsData?.data?.block ?? []
+  const zoneOptions: string[] = filterOptionsData?.data?.zone ?? []
+  const roadOptions: string[] = filterOptionsData?.data?.road ?? []
+
+  // Số nhỏ cạnh tab Bán/Cho thuê báo cho cả team biết hôm nay có căn vừa được cập nhật — tự làm mới
+  // mỗi 30s (giống badge thông báo ở Navbar) để không cần F5 mới thấy người khác vừa đổi gì.
+  const { data: updatedTodayData } = useQuery({
+    queryKey: ['properties-updated-today-counts'],
+    queryFn: () => propertiesApi.updatedTodayCounts(),
+    refetchInterval: 30_000,
+  })
+  const updatedTodaySale: number = updatedTodayData?.data?.sale ?? 0
+  const updatedTodayRent: number = updatedTodayData?.data?.rent ?? 0
+
+  // Bấm vào tab Bán/Cho thuê để xem thì coi như đã đọc — chỉ mất số với đúng người vừa bấm, người
+  // khác chưa xem vẫn thấy số như cũ (server ghi riêng theo từng user, xem mark_updated_seen).
+  const markUpdatedSeenMutation = useMutation({
+    mutationFn: (listingType: 'sale' | 'rent') => propertiesApi.markUpdatedSeen(listingType),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['properties-updated-today-counts'] }),
+  })
+
+  const { data: usersData } = useQuery({
+    queryKey: ['users-select'],
+    queryFn: () => usersApi.list(),
+  })
+  const staffUsers: User[] = usersData?.data ?? []
 
   const { data: customersData } = useQuery({
     queryKey: ['customers-select'],
@@ -161,6 +230,17 @@ export default function Properties() {
   const priceRange = filterPriceRange !== null ? PRICE_RANGES[filterPriceRange] : undefined
   const areaRange = filterAreaRange !== null ? AREA_RANGES[filterAreaRange] : undefined
 
+  // Ô lọc nhanh (đầu trang) và preset/gõ tay trong sidebar nâng cao đều là điều kiện >=/<= độc lập,
+  // cùng áp dụng thì kết quả phải thoả CẢ HAI — lấy min lớn nhất và max nhỏ nhất trong các mốc đang có.
+  const combineMin = (...vals: (number | undefined)[]) => {
+    const nums = vals.filter((v): v is number => v !== undefined)
+    return nums.length ? Math.max(...nums) : undefined
+  }
+  const combineMax = (...vals: (number | undefined)[]) => {
+    const nums = vals.filter((v): v is number => v !== undefined)
+    return nums.length ? Math.min(...nums) : undefined
+  }
+
   const toggleAdvFilter = (field: AdvFilterField, value: string) => {
     setAdvFilters(prev => ({
       ...prev,
@@ -168,8 +248,15 @@ export default function Properties() {
     }))
     setPage(1)
   }
-  const resetAdvFilters = () => { setAdvFilters(EMPTY_ADV_FILTERS); setPage(1) }
+  const resetAdvFilters = () => {
+    setAdvFilters(EMPTY_ADV_FILTERS)
+    setAdvPriceMin(undefined); setAdvPriceMax(undefined)
+    setAdvAreaMin(undefined); setAdvAreaMax(undefined)
+    setPage(1)
+  }
   const advFilterCount = Object.values(advFilters).reduce((sum, arr) => sum + arr.length, 0)
+    + (advPriceMin !== undefined || advPriceMax !== undefined ? 1 : 0)
+    + (advAreaMin !== undefined || advAreaMax !== undefined ? 1 : 0)
 
   const renderAdvFilterSection = (title: string, field: AdvFilterField, options: { value: string; label: string }[]) => (
     <div className="filter-section">
@@ -180,6 +267,62 @@ export default function Properties() {
           {o.label}
         </label>
       ))}
+    </div>
+  )
+
+  // Dùng chung cho "Giá theo bảng giá" và "Diện tích đất": lưới preset bấm nhanh + 2 ô gõ tay
+  // Tối thiểu/Tối đa cùng ghi vào 1 cặp state, có nút "Đặt lại" và thu gọn riêng cho từng mục.
+  const renderRangeFilterSection = (
+    title: string, unit: string, ranges: { label: string; min?: number; max?: number }[],
+    min: number | undefined, max: number | undefined,
+    setMin: (v: number | undefined) => void, setMax: (v: number | undefined) => void,
+    open: boolean, setOpen: (v: boolean) => void,
+  ) => (
+    <div className="filter-section">
+      <div className="flex items-center justify-between mb-2">
+        <p className="filter-section-title !mb-0">{title}</p>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            className="text-xs text-gray-400 hover:text-brand disabled:opacity-40 disabled:hover:text-gray-400"
+            disabled={min === undefined && max === undefined}
+            onClick={() => { setMin(undefined); setMax(undefined); setPage(1) }}
+          >
+            Đặt lại
+          </button>
+          <button type="button" className="text-gray-400 hover:text-gray-600" onClick={() => setOpen(!open)}>
+            {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+        </div>
+      </div>
+      {open && (
+        <>
+          <div className="filter-pill-grid">
+            {ranges.map(r => (
+              <button
+                key={r.label}
+                type="button"
+                className={`filter-pill ${rangeMatches(r.min, r.max, min, max) ? 'active' : ''}`}
+                onClick={() => { setMin(r.min); setMax(r.max); setPage(1) }}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-gray-400 mb-1.5">hoặc nhập khoảng (đơn vị {unit})</p>
+          <div className="flex items-center gap-2">
+            <input
+              type="number" className="input" placeholder="Tối thiểu" value={min ?? ''}
+              onChange={e => { setMin(e.target.value === '' ? undefined : Number(e.target.value)); setPage(1) }}
+            />
+            <span className="text-gray-300">—</span>
+            <input
+              type="number" className="input" placeholder="Tối đa" value={max ?? ''}
+              onChange={e => { setMax(e.target.value === '' ? undefined : Number(e.target.value)); setPage(1) }}
+            />
+          </div>
+        </>
+      )}
     </div>
   )
 
@@ -197,8 +340,8 @@ export default function Properties() {
     fund_type: filterFundType || undefined,
     created_today: filterCreatedToday || undefined,
     view_type: filterView || undefined,
-    price_min: priceRange?.min, price_max: priceRange?.max,
-    area_min: areaRange?.min, area_max: areaRange?.max,
+    price_min: combineMin(priceRange?.min, advPriceMin), price_max: combineMax(priceRange?.max, advPriceMax),
+    area_min: combineMin(areaRange?.min, advAreaMin), area_max: combineMax(areaRange?.max, advAreaMax),
     owner_phone: filterOwnerPhone || undefined,
     contact_status: contactStatusFilters.length ? contactStatusFilters.join(',') : undefined,
     standard: advFilters.standard.join(',') || undefined,
@@ -207,6 +350,10 @@ export default function Properties() {
     balcony_direction: advFilters.balcony_direction.join(',') || undefined,
     bedrooms: advFilters.bedrooms.join(',') || undefined,
     bathrooms: advFilters.bathrooms.join(',') || undefined,
+    block: advFilters.block.join(',') || undefined,
+    zone: advFilters.zone.join(',') || undefined,
+    road: advFilters.road.join(',') || undefined,
+    updated_by: advFilters.updated_by.join(',') || undefined,
   }
 
   const { data, isLoading } = useQuery({
@@ -497,13 +644,29 @@ export default function Properties() {
             Tất cả
           </button>
           {canSeeSaleTab && (
-            <button className={`tab-item shrink-0 ${filterListingType === 'sale' ? 'active' : ''}`} onClick={() => { setFilterListingType('sale'); setPage(1) }}>
+            <button
+              className={`tab-item shrink-0 relative ${filterListingType === 'sale' ? 'active' : ''}`}
+              onClick={() => { setFilterListingType('sale'); setPage(1); if (updatedTodaySale > 0) markUpdatedSeenMutation.mutate('sale') }}
+            >
               Bán
+              {updatedTodaySale > 0 && (
+                <span className="absolute top-0 -right-2 bg-red-500 text-white text-[10px] font-bold rounded-full w-4 h-4 flex items-center justify-center">
+                  {updatedTodaySale > 9 ? '9+' : updatedTodaySale}
+                </span>
+              )}
             </button>
           )}
           {canSeeRentTab && (
-            <button className={`tab-item shrink-0 ${filterListingType === 'rent' ? 'active' : ''}`} onClick={() => { setFilterListingType('rent'); setPage(1) }}>
+            <button
+              className={`tab-item shrink-0 relative ${filterListingType === 'rent' ? 'active' : ''}`}
+              onClick={() => { setFilterListingType('rent'); setPage(1); if (updatedTodayRent > 0) markUpdatedSeenMutation.mutate('rent') }}
+            >
               Cho thuê
+              {updatedTodayRent > 0 && (
+                <span className="absolute top-0 -right-2 bg-red-500 text-white text-[10px] font-bold rounded-full w-4 h-4 flex items-center justify-center">
+                  {updatedTodayRent > 9 ? '9+' : updatedTodayRent}
+                </span>
+              )}
             </button>
           )}
           <button className={`tab-item shrink-0 ${filterListingType === 'both' ? 'active' : ''}`} onClick={() => { setFilterListingType('both'); setPage(1) }}>
@@ -718,7 +881,12 @@ export default function Properties() {
           </>
         }
       >
+        {renderRangeFilterSection('Giá theo bảng giá', 'VNĐ', ADV_PRICE_RANGES, advPriceMin, advPriceMax, setAdvPriceMin, setAdvPriceMax, priceSectionOpen, setPriceSectionOpen)}
+        {renderRangeFilterSection('Diện tích đất', 'm²', ADV_AREA_RANGES, advAreaMin, advAreaMax, setAdvAreaMin, setAdvAreaMax, areaSectionOpen, setAreaSectionOpen)}
         {renderAdvFilterSection('Dự án', 'project_name', projects.map(p => ({ value: p.name, label: p.name })))}
+        {renderAdvFilterSection('Tòa', 'block', blockOptions.map(v => ({ value: v, label: v })))}
+        {renderAdvFilterSection('Phân khu', 'zone', zoneOptions.map(v => ({ value: v, label: v })))}
+        {renderAdvFilterSection('Đường', 'road', roadOptions.map(v => ({ value: v, label: v })))}
         {renderAdvFilterSection('Nội thất', 'standard', STANDARD_OPTIONS)}
         {renderAdvFilterSection('Phân loại', 'tag', Object.entries(PROPERTY_TAG_LABELS).map(([value, label]) => ({ value, label })))}
         {renderAdvFilterSection('Trạng thái liên hệ', 'contact_status', Object.entries(CONTACT_STATUS_LABELS).map(([value, label]) => ({ value, label })))}
@@ -726,6 +894,7 @@ export default function Properties() {
         {renderAdvFilterSection('Hướng ban công', 'balcony_direction', DIRECTIONS.map(d => ({ value: d, label: d })))}
         {renderAdvFilterSection('Số phòng ngủ', 'bedrooms', ROOM_COUNT_OPTIONS.map(n => ({ value: n, label: `${n} PN` })))}
         {renderAdvFilterSection('Số toilet', 'bathrooms', ROOM_COUNT_OPTIONS.map(n => ({ value: n, label: `${n} toilet` })))}
+        {renderAdvFilterSection('NV cập nhật', 'updated_by', staffUsers.map(u => ({ value: String(u.id), label: u.display_name })))}
       </Drawer>
 
       {/* Form Modal */}
