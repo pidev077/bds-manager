@@ -61,6 +61,17 @@
     @apply border-b border-gray-100 hover:bg-gray-50 transition-colors;
   }
 
+  /* Bản thu gọn của table-header/table-cell — padding/chữ nhỏ hơn và cho phép xuống dòng (không
+     ép whitespace-nowrap) để cột không bị giãn rộng theo nội dung. Dùng riêng cho bảng Kho sản phẩm
+     (nhiều cột) thay vì sửa thẳng table-header/table-cell — tránh ảnh hưởng các bảng khác trong app. */
+  .table-header-compact {
+    @apply text-[11px] font-medium text-gray-500 uppercase tracking-wide bg-gray-50 px-2 py-2 text-left whitespace-nowrap;
+  }
+
+  .table-cell-compact {
+    @apply px-2 py-2 text-xs text-gray-700 align-top;
+  }
+
   .badge {
     @apply inline-flex items-center px-2 py-0.5 rounded text-xs font-medium;
   }
@@ -178,6 +189,15 @@
 
 .animate-drawer-in {
   animation: drawer-in 0.25s ease-out;
+}
+
+@keyframes drawer-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+.animate-drawer-in-left {
+  animation: drawer-in-left 0.2s ease-out;
 }
 
 /* Scrollbar */

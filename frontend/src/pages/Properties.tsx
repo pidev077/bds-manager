@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Plus, Search, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, Link2, ShoppingCart, ImagePlus, X, SlidersHorizontal, Crown } from 'lucide-react'
-import { propertiesApi, customersApi, cartApi, projectsApi, usersApi, activityApi, parseError, getMergeableProperty } from '@/lib/api'
+import { propertiesApi, customersApi, cartApi, projectsApi, roadsApi, zonesApi, usersApi, activityApi, parseError, getMergeableProperty } from '@/lib/api'
 import { useAuthStore } from '@/store/authStore'
 import { formatArea, formatCurrency, formatDate, formatTime } from '@/lib/utils'
 import { fieldLabel, formatDiffValue } from '@/lib/activityLabels'
-import type { Property, Customer, Project, User, ActivityLog } from '@/types'
+import type { Property, Customer, Project, Road, Zone, User, ActivityLog } from '@/types'
 import { PROPERTY_STATUS_LABELS, PROPERTY_STATUS_COLORS, CONTACT_STATUS_LABELS, PROPERTY_TAG_LABELS, STANDARD_OPTIONS, LISTING_TYPE_LABELS, LEGAL_STATUS_LABELS, getPropertyStatusLabel, COMMISSION_TYPE_LABELS, formatCommission, PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
 import LoadingState from '@/components/ui/LoadingState'
@@ -26,28 +26,38 @@ const DIRECTIONS = DIRECTION_OPTIONS
 const VIEWS = ['Biển', 'Công viên', 'Quảng trường', 'Sông']
 
 const PRICE_RANGES = [
-  { label: 'Dưới 5 tỷ', min: undefined, max: 5_000_000_000 },
+  { label: 'Dưới 3 tỷ', min: undefined, max: 3_000_000_000 },
+  { label: '3-5 tỷ', min: 3_000_000_000, max: 5_000_000_000 },
   { label: '5-10 tỷ', min: 5_000_000_000, max: 10_000_000_000 },
   { label: '10-20 tỷ', min: 10_000_000_000, max: 20_000_000_000 },
-  { label: 'Trên 20 tỷ', min: 20_000_000_000, max: undefined },
+  { label: '20-50 tỷ', min: 20_000_000_000, max: 50_000_000_000 },
+  { label: 'Trên 50 tỷ', min: 50_000_000_000, max: undefined },
+]
+
+// Giá cho thuê lưu theo VNĐ/tháng, biên độ nhỏ hơn nhiều so với giá bán nên cần bộ mốc riêng.
+const RENT_PRICE_RANGES = [
+  { label: 'Dưới 10tr', min: undefined, max: 10_000_000 },
+  { label: '10-20tr', min: 10_000_000, max: 20_000_000 },
+  { label: '20-30tr', min: 20_000_000, max: 30_000_000 },
+  { label: '30-50tr', min: 30_000_000, max: 50_000_000 },
+  { label: 'Trên 50tr', min: 50_000_000, max: undefined },
+]
+
+// Sắp xếp áp dụng cho giá / diện tích / thời gian cập nhật — backend nhận riêng 2 param sort & order,
+// gộp chung "field:order" ở đây cho gọn 1 ô chọn.
+const SORT_OPTIONS = [
+  { value: 'updated_at:desc', label: 'Cập nhật mới nhất' },
+  { value: 'updated_at:asc', label: 'Cập nhật cũ nhất' },
+  { value: 'price:asc', label: 'Giá: Thấp đến cao' },
+  { value: 'price:desc', label: 'Giá: Cao đến thấp' },
+  { value: 'area_gross:asc', label: 'Diện tích: Thấp đến cao' },
+  { value: 'area_gross:desc', label: 'Diện tích: Cao đến thấp' },
 ]
 
 const AREA_RANGES = [
   { label: 'Dưới 80m²', min: undefined, max: 80 },
   { label: '80-120m²', min: 80, max: 120 },
   { label: 'Trên 120m²', min: 120, max: undefined },
-]
-
-// Bảng giá/diện tích chi tiết hơn cho sidebar Bộ lọc nâng cao — chia nhỏ mốc hơn ô lọc nhanh ở đầu
-// trang để phù hợp việc so sánh nhiều căn nhà phố/đất nền có biên độ giá trải dài (VD 3-20 tỷ).
-const ADV_PRICE_RANGES = [
-  { label: 'Dưới 3 tỷ', min: undefined, max: 3_000_000_000 },
-  { label: '3 - 5 tỷ', min: 3_000_000_000, max: 5_000_000_000 },
-  { label: '5 - 7 tỷ', min: 5_000_000_000, max: 7_000_000_000 },
-  { label: '7 - 10 tỷ', min: 7_000_000_000, max: 10_000_000_000 },
-  { label: '10 - 15 tỷ', min: 10_000_000_000, max: 15_000_000_000 },
-  { label: '15 - 20 tỷ', min: 15_000_000_000, max: 20_000_000_000 },
-  { label: 'Trên 20 tỷ', min: 20_000_000_000, max: undefined },
 ]
 
 const ADV_AREA_RANGES = [
@@ -74,6 +84,62 @@ const EMPTY_ADV_FILTERS: Record<AdvFilterField, string[]> = {
 // Nhà phố thường có nhiều phòng ngủ/toilet hơn căn hộ — thêm mốc "6+" gộp mọi giá trị từ 6 trở lên
 // thay vì liệt kê từng số, backend hiểu "6+" là bedrooms/bathrooms >= 6 (xem add_room_count_where).
 const ROOM_COUNT_OPTIONS = ['1', '2', '3', '4', '5', '6+']
+
+// Tòa/Phân khu/Đường là ô nhập tự do nên danh sách gợi ý có thể rất dài — thay vì liệt kê hết bằng
+// checkbox (chiếm nhiều chỗ), cho gõ tìm rồi bấm chọn từ gợi ý, giống ô search thu gọn.
+function SearchableFilterSection({ title, selected, options, onToggle }: {
+  title: string; selected: string[]; options: string[]; onToggle: (value: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const q = query.trim().toLowerCase()
+  const suggestions = options
+    .filter(o => !selected.includes(o) && (!q || o.toLowerCase().includes(q)))
+    .slice(0, 8)
+
+  return (
+    <div className="filter-section">
+      <p className="filter-section-title">{title}</p>
+      {selected.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-2">
+          {selected.map(v => (
+            <span key={v} className="inline-flex items-center gap-1 bg-brand/10 text-brand text-xs px-2 py-1 rounded-md">
+              {v}
+              <button type="button" onClick={() => onToggle(v)} className="hover:text-red-500">
+                <X size={12} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="relative">
+        <input
+          className="input"
+          placeholder={`Tìm ${title.toLowerCase()}...`}
+          value={query}
+          onChange={e => { setQuery(e.target.value); setOpen(true) }}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setTimeout(() => setOpen(false), 150)}
+        />
+        {open && suggestions.length > 0 && (
+          <div className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-md shadow-lg max-h-48 overflow-y-auto">
+            {suggestions.map(o => (
+              <button
+                key={o}
+                type="button"
+                className="block w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => { onToggle(o); setQuery('') }}
+              >
+                {o}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
 
 type FormData = {
   title: string; project_name: string; block: string; zone: string; floor: string
@@ -110,6 +176,8 @@ export default function Properties() {
   const [filterStatus, setFilterStatus] = useState('')
   const [filterFundType, setFilterFundType] = useState('')
   const [filterCreatedToday, setFilterCreatedToday] = useState(false)
+  // "field:order" gộp chung 1 ô chọn cho gọn — tách ra khi build params gửi API (xem SORT_OPTIONS).
+  const [sortBy, setSortBy] = useState('updated_at:desc')
   const [filterPriceRange, setFilterPriceRange] = useState<number | null>(null)
   const [filterAreaRange, setFilterAreaRange] = useState<number | null>(null)
   const [filterView, setFilterView] = useState('')
@@ -156,15 +224,29 @@ export default function Properties() {
   })
   const projects: Project[] = projectsData?.data ?? []
 
-  // Tòa/Phân khu/Đường là ô nhập tự do trên form nên không có danh sách cố định như Dự án — lấy
-  // các giá trị đã từng nhập (trong phạm vi phân khúc đang xem) để hiện checkbox ở sidebar nâng cao.
+  // Đường/Phân khu nay là kho dữ liệu tên cố định (giống Dự án) thay vì ô nhập tự do — nhân viên chỉ
+  // chọn từ danh sách này, quản lý thêm/sửa/xóa ở trang riêng "Quản lý đường / phân khu".
+  const { data: roadsData } = useQuery({
+    queryKey: ['roads'],
+    queryFn: () => roadsApi.list(),
+  })
+  const roads: Road[] = roadsData?.data ?? []
+
+  const { data: zonesData } = useQuery({
+    queryKey: ['zones'],
+    queryFn: () => zonesApi.list(),
+  })
+  const zones: Zone[] = zonesData?.data ?? []
+
+  // Tòa vẫn là ô nhập tự do trên form nên không có danh sách cố định như Dự án — lấy các giá trị đã
+  // từng nhập để hiện gợi ý ở sidebar nâng cao. Đường/Phân khu dùng thẳng kho dữ liệu cố định ở trên.
   const { data: filterOptionsData } = useQuery({
     queryKey: ['properties-filter-options'],
     queryFn: () => propertiesApi.filterOptions(),
   })
   const blockOptions: string[] = filterOptionsData?.data?.block ?? []
-  const zoneOptions: string[] = filterOptionsData?.data?.zone ?? []
-  const roadOptions: string[] = filterOptionsData?.data?.road ?? []
+  const zoneOptions: string[] = zones.map(z => z.name)
+  const roadOptions: string[] = roads.map(r => r.name)
 
   // Số nhỏ cạnh tab Bán/Cho thuê báo cho cả team biết hôm nay có căn vừa được cập nhật — tự làm mới
   // mỗi 30s (giống badge thông báo ở Navbar) để không cần F5 mới thấy người khác vừa đổi gì.
@@ -228,7 +310,8 @@ export default function Properties() {
     onError: () => toast.error('Xóa ảnh thất bại!'),
   })
 
-  const priceRange = filterPriceRange !== null ? PRICE_RANGES[filterPriceRange] : undefined
+  const activePriceRanges = filterListingType === 'rent' ? RENT_PRICE_RANGES : PRICE_RANGES
+  const priceRange = filterPriceRange !== null ? activePriceRanges[filterPriceRange] : undefined
   const areaRange = filterAreaRange !== null ? AREA_RANGES[filterAreaRange] : undefined
 
   // Ô lọc nhanh (đầu trang) và preset/gõ tay trong sidebar nâng cao đều là điều kiện >=/<= độc lập,
@@ -355,6 +438,7 @@ export default function Properties() {
     zone: advFilters.zone.join(',') || undefined,
     road: advFilters.road.join(',') || undefined,
     updated_by: advFilters.updated_by.join(',') || undefined,
+    sort: sortBy.split(':')[0], order: sortBy.split(':')[1],
   }
 
   const { data, isLoading } = useQuery({
@@ -613,8 +697,8 @@ export default function Properties() {
 
   return (
     <div className="flex gap-4">
-      {/* Sidebar - Projects */}
-      <div className="w-56 shrink-0">
+      {/* Sidebar - Projects (ẩn trên mobile, thay bằng ô chọn dự án ngay trong nội dung chính) */}
+      <div className="hidden lg:block w-44 shrink-0">
         <div className="bds-card">
           <div className="px-3 py-2.5 border-b border-gray-100">
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Kho sản phẩm</p>
@@ -650,15 +734,21 @@ export default function Properties() {
           </button>
         </div>
 
+        {/* Chọn dự án (thay cho sidebar, chỉ hiện trên mobile) */}
+        <select className="input w-full mb-3 lg:hidden" value={filterProject} onChange={e => setFilterProject(e.target.value)}>
+          <option value="">Tất cả dự án</option>
+          {projects.map(proj => <option key={proj.id} value={proj.name}>{proj.name}{proj.property_count ? ` (${proj.property_count})` : ''}</option>)}
+        </select>
+
         {/* Bán / Cho thuê */}
         <div className="tab-nav overflow-x-auto flex-nowrap scrollbar-none">
-          <button className={`tab-item shrink-0 ${filterListingType === '' ? 'active' : ''}`} onClick={() => { setFilterListingType(''); setPage(1) }}>
+          <button className={`tab-item shrink-0 ${filterListingType === '' ? 'active' : ''}`} onClick={() => { setFilterListingType(''); setFilterPriceRange(null); setAdvPriceMin(undefined); setAdvPriceMax(undefined); setPage(1) }}>
             Tất cả
           </button>
           {canSeeSaleTab && (
             <button
               className={`tab-item shrink-0 relative ${filterListingType === 'sale' ? 'active' : ''}`}
-              onClick={() => { setFilterListingType('sale'); setPage(1); if (updatedTodaySale > 0) markUpdatedSeenMutation.mutate('sale') }}
+              onClick={() => { setFilterListingType('sale'); setFilterPriceRange(null); setAdvPriceMin(undefined); setAdvPriceMax(undefined); setPage(1); if (updatedTodaySale > 0) markUpdatedSeenMutation.mutate('sale') }}
             >
               Bán
               {updatedTodaySale > 0 && (
@@ -671,7 +761,7 @@ export default function Properties() {
           {canSeeRentTab && (
             <button
               className={`tab-item shrink-0 relative ${filterListingType === 'rent' ? 'active' : ''}`}
-              onClick={() => { setFilterListingType('rent'); setPage(1); if (updatedTodayRent > 0) markUpdatedSeenMutation.mutate('rent') }}
+              onClick={() => { setFilterListingType('rent'); setFilterPriceRange(null); setAdvPriceMin(undefined); setAdvPriceMax(undefined); setPage(1); if (updatedTodayRent > 0) markUpdatedSeenMutation.mutate('rent') }}
             >
               Cho thuê
               {updatedTodayRent > 0 && (
@@ -681,7 +771,7 @@ export default function Properties() {
               )}
             </button>
           )}
-          <button className={`tab-item shrink-0 ${filterListingType === 'both' ? 'active' : ''}`} onClick={() => { setFilterListingType('both'); setPage(1) }}>
+          <button className={`tab-item shrink-0 ${filterListingType === 'both' ? 'active' : ''}`} onClick={() => { setFilterListingType('both'); setFilterPriceRange(null); setAdvPriceMin(undefined); setAdvPriceMax(undefined); setPage(1) }}>
             Bán và cho thuê
           </button>
         </div>
@@ -730,8 +820,11 @@ export default function Properties() {
               Mới hôm nay ✕
             </button>
           )}
+          <select className="input w-48 shrink-0 ml-auto" value={sortBy} onChange={e => { setSortBy(e.target.value); setPage(1) }}>
+            {SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
           <button
-            className={`btn-secondary ml-auto ${advFilterCount > 0 ? '!border-brand !text-brand' : ''}`}
+            className={`btn-secondary ${advFilterCount > 0 ? '!border-brand !text-brand' : ''}`}
             onClick={() => setOpenAdvFilter(true)}
           >
             <SlidersHorizontal size={14} /> Bộ lọc nâng cao
@@ -743,7 +836,7 @@ export default function Properties() {
         <div className="bds-card flex flex-wrap items-center gap-x-5 gap-y-2 px-3 py-2.5 mb-4">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs text-gray-400 shrink-0">Giá:</span>
-            {PRICE_RANGES.map((r, i) => (
+            {activePriceRanges.map((r, i) => (
               <button
                 key={r.label}
                 className={`filter-chip ${filterPriceRange === i ? 'active' : ''}`}
@@ -781,95 +874,95 @@ export default function Properties() {
           </div>
         </div>
 
-        {/* Table */}
-        <div className="bds-card overflow-hidden">
+        {/* Table (desktop) */}
+        <div className="hidden lg:block bds-card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
                 <tr>
                   {['Mã tin', 'Chủ nhà', 'Mã căn', 'Giá bán', 'Giá thuê', 'Tòa', 'Phân khu', 'Đường', 'Trạng thái', 'Diện tích', 'Loại BĐS', 'Nội thất', 'Hướng cửa', 'Phân loại', 'Mô tả', 'Thời gian', 'NV cập nhật', 'Thao tác'].map(h => (
-                    <th key={h} className="table-header">{h}</th>
+                    <th key={h} className="table-header-compact">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {isLoading ? (
-                  <tr><td colSpan={17}><LoadingState /></td></tr>
+                  <tr><td colSpan={18}><LoadingState /></td></tr>
                 ) : properties.length === 0 ? (
-                  <tr><td colSpan={17}><EmptyState /></td></tr>
+                  <tr><td colSpan={18}><EmptyState /></td></tr>
                 ) : properties.map(p => (
                   <tr key={p.id} className={`table-row cursor-pointer ${p.tag === 'exclusive' ? 'bg-red-50/60' : ''}`} onClick={() => setViewing(p)}>
-                    <td className="table-cell text-gray-500">{p.code || '-'}</td>
-                    <td className="table-cell">
+                    <td className="table-cell-compact text-gray-500 max-w-[70px] truncate">{p.code || '-'}</td>
+                    <td className="table-cell-compact max-w-[110px]">
                       {p.owner_name ? (
                         <div>
-                          <p className="font-medium text-gray-800">{p.owner_name}</p>
-                          <p className="text-xs text-gray-500"><MaskedPhone phone={p.owner_phone} /></p>
+                          <p className="font-medium text-gray-800 truncate">{p.owner_name}</p>
+                          <p className="text-gray-500"><MaskedPhone phone={p.owner_phone} /></p>
                           {p.contact_status && (
-                            <p className="text-xs text-orange-500 mt-0.5">{CONTACT_STATUS_LABELS[p.contact_status] ?? p.contact_status}</p>
+                            <p className="text-orange-500 mt-0.5 truncate">{CONTACT_STATUS_LABELS[p.contact_status] ?? p.contact_status}</p>
                           )}
                         </div>
                       ) : <span className="text-gray-400">-</span>}
                     </td>
-                    <td className="table-cell">
-                      <div className="flex items-center gap-1.5">
-                        <Link2 size={12} className="text-blue-400 cursor-pointer shrink-0" />
-                        <span className="font-medium text-blue-600 cursor-pointer hover:underline" onClick={() => setViewing(p)}>
+                    <td className="table-cell-compact max-w-[110px]">
+                      <div className="flex items-center gap-1">
+                        <Link2 size={11} className="text-blue-400 cursor-pointer shrink-0" />
+                        <span className="font-medium text-blue-600 cursor-pointer hover:underline truncate" onClick={() => setViewing(p)}>
                           {p.unit_number || p.code || `#${p.id}`}
                         </span>
-                        {p.tag === 'exclusive' && (
-                          <span className="inline-flex items-center gap-0.5 bg-red-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0" title="Độc quyền">
-                            <Crown size={10} className="fill-yellow-300 text-yellow-300" /> ĐỘC QUYỀN
-                          </span>
-                        )}
                       </div>
-                      <div className="flex items-center gap-1.5 mt-1">
+                      {p.tag === 'exclusive' && (
+                        <span className="inline-flex items-center gap-0.5 bg-red-600 text-white text-[9px] font-bold px-1 py-0.5 rounded shrink-0 mt-1" title="Độc quyền">
+                          <Crown size={9} className="fill-yellow-300 text-yellow-300" /> ĐỘC QUYỀN
+                        </span>
+                      )}
+                      <div className="flex items-center gap-1 mt-1">
                         {p.images && p.images.length > 0 && (
-                          <img src={p.images[0]} alt="" className="w-8 h-8 rounded object-cover border border-gray-200 cursor-pointer shrink-0" onClick={e => { e.stopPropagation(); setImageTab('property'); setImageTarget(p) }} />
+                          <img src={p.images[0]} alt="" className="w-6 h-6 rounded object-cover border border-gray-200 cursor-pointer shrink-0" onClick={e => { e.stopPropagation(); setImageTab('property'); setImageTarget(p) }} />
                         )}
-                        <button className="text-xs text-blue-500 hover:underline flex items-center gap-1 shrink-0" onClick={e => { e.stopPropagation(); setImageTab('property'); setImageTarget(p) }}>
-                          {p.images && p.images.length > 0 ? `Có ${p.images.length} ảnh` : <><ImagePlus size={12} /> Thêm ảnh</>}
+                        <button className="text-blue-500 hover:underline flex items-center gap-1 shrink-0" onClick={e => { e.stopPropagation(); setImageTab('property'); setImageTarget(p) }}>
+                          {p.images && p.images.length > 0 ? `${p.images.length} ảnh` : <ImagePlus size={11} />}
                         </button>
                       </div>
                     </td>
-                    <td className="table-cell">
+                    <td className="table-cell-compact">
                       <p className="font-medium">{formatCurrency(p.price)}</p>
-                      {!!p.price_per_sqm && <p className="text-xs text-gray-500">{formatCurrency(p.price_per_sqm)}/m²</p>}
+                      {!!p.price_per_sqm && <p className="text-gray-500">{formatCurrency(p.price_per_sqm)}/m²</p>}
                     </td>
-                    <td className="table-cell">{p.price_rent ? `${formatCurrency(p.price_rent)}/tháng` : '-'}</td>
-                    <td className="table-cell">{p.block || '-'}</td>
-                    <td className="table-cell">{p.zone || '-'}</td>
-                    <td className="table-cell text-gray-500">{p.road || '-'}</td>
-                    <td className="table-cell">
+                    <td className="table-cell-compact">{p.price_rent ? `${formatCurrency(p.price_rent)}/tháng` : '-'}</td>
+                    <td className="table-cell-compact max-w-[60px] truncate">{p.block || '-'}</td>
+                    <td className="table-cell-compact max-w-[80px] truncate">{p.zone || '-'}</td>
+                    <td className="table-cell-compact text-gray-500 max-w-[80px] truncate">{p.road || '-'}</td>
+                    <td className="table-cell-compact">
                       <Badge
                         label={getPropertyStatusLabel(p.status, p.listing_type)}
                         color={PROPERTY_STATUS_COLORS[p.status] as never ?? 'gray'}
                         dot
                       />
                     </td>
-                    <td className="table-cell text-center">
+                    <td className="table-cell-compact text-center">
                       <p>{p.dimensions || '--'}</p>
-                      <p className="text-xs text-gray-500">{formatArea(p.area_gross)} / {formatArea(p.area_net)}</p>
+                      <p className="text-gray-500">{formatArea(p.area_gross)} / {formatArea(p.area_net)}</p>
                     </td>
-                    <td className="table-cell">{p.property_type || '-'}</td>
-                    <td className="table-cell text-gray-500">{STANDARD_OPTIONS.find(o => o.value === p.standard)?.label || p.standard || '-'}</td>
-                    <td className="table-cell">{p.direction || '-'}</td>
-                    <td className="table-cell">
+                    <td className="table-cell-compact max-w-[70px] truncate">{p.property_type || '-'}</td>
+                    <td className="table-cell-compact text-gray-500 max-w-[80px] truncate">{STANDARD_OPTIONS.find(o => o.value === p.standard)?.label || p.standard || '-'}</td>
+                    <td className="table-cell-compact max-w-[60px] truncate">{p.direction || '-'}</td>
+                    <td className="table-cell-compact">
                       {p.tag ? <Badge label={PROPERTY_TAG_LABELS[p.tag] ?? p.tag} color={p.tag === 'exclusive' ? 'red' as never : 'gray' as never} /> : '-'}
                     </td>
-                    <td className="table-cell text-gray-500 max-w-[180px] truncate" title={p.description}>{p.description || '-'}</td>
-                    <td className="table-cell text-gray-500">
+                    <td className="table-cell-compact text-gray-500 max-w-[140px] truncate" title={p.description}>{p.description || '-'}</td>
+                    <td className="table-cell-compact text-gray-500">
                       <p>{formatDate(p.updated_at)}</p>
-                      <p className="text-xs text-gray-400">{formatTime(p.updated_at)}</p>
+                      <p className="text-gray-400">{formatTime(p.updated_at)}</p>
                     </td>
-                    <td className="table-cell text-gray-500">{p.updated_by_name || '-'}</td>
-                    <td className="table-cell">
-                      <div className="flex gap-2">
-                        <button className="text-xs text-blue-500 hover:underline" onClick={e => { e.stopPropagation(); handleEdit(p) }}>Sửa</button>
-                        <button className="text-xs text-gray-500 hover:underline flex items-center gap-1" onClick={e => { e.stopPropagation(); setCartTarget(p) }}>
-                          <ShoppingCart size={12} /> Thêm vào giỏ
+                    <td className="table-cell-compact text-gray-500 max-w-[70px] truncate">{p.updated_by_name || '-'}</td>
+                    <td className="table-cell-compact whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <button className="text-blue-500 hover:underline" onClick={e => { e.stopPropagation(); handleEdit(p) }}>Sửa</button>
+                        <button className="text-gray-500 hover:text-gray-700" title="Thêm vào giỏ hàng" onClick={e => { e.stopPropagation(); setCartTarget(p) }}>
+                          <ShoppingCart size={13} />
                         </button>
-                        {isAdmin && <button className="text-xs text-red-500 hover:underline" onClick={e => { e.stopPropagation(); setDeleteId(p.id) }}>Xóa</button>}
+                        {isAdmin && <button className="text-red-500 hover:underline" onClick={e => { e.stopPropagation(); setDeleteId(p.id) }}>Xóa</button>}
                       </div>
                     </td>
                   </tr>
@@ -878,6 +971,78 @@ export default function Properties() {
             </table>
           </div>
           <Pagination page={page} totalPages={totalPages} total={total} perPage={20} onChange={setPage} />
+        </div>
+
+        {/* Card list (mobile) — thay bảng bằng thẻ dọc, chạm để xem chi tiết giống click dòng bảng */}
+        <div className="lg:hidden space-y-2">
+          {isLoading ? (
+            <div className="bds-card"><LoadingState /></div>
+          ) : properties.length === 0 ? (
+            <div className="bds-card"><EmptyState /></div>
+          ) : properties.map(p => (
+            <div
+              key={p.id}
+              className={`bds-card p-3 cursor-pointer ${p.tag === 'exclusive' ? 'bg-red-50/60' : ''}`}
+              onClick={() => setViewing(p)}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs text-gray-400">{p.code || '-'}</span>
+                    {p.tag === 'exclusive' && (
+                      <span className="inline-flex items-center gap-0.5 bg-red-600 text-white text-[9px] font-bold px-1 py-0.5 rounded" title="Độc quyền">
+                        <Crown size={9} className="fill-yellow-300 text-yellow-300" /> ĐỘC QUYỀN
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-medium text-blue-600 flex items-center gap-1 truncate">
+                    <Link2 size={12} className="text-blue-400 shrink-0" />
+                    {p.unit_number || p.code || `#${p.id}`}
+                  </p>
+                </div>
+                <Badge
+                  label={getPropertyStatusLabel(p.status, p.listing_type)}
+                  color={PROPERTY_STATUS_COLORS[p.status] as never ?? 'gray'}
+                  dot
+                />
+              </div>
+
+              <div className="flex items-center gap-3 mt-2">
+                {p.images && p.images.length > 0 && (
+                  <img
+                    src={p.images[0]} alt=""
+                    className="w-12 h-12 rounded object-cover border border-gray-200 cursor-pointer shrink-0"
+                    onClick={e => { e.stopPropagation(); setImageTab('property'); setImageTarget(p) }}
+                  />
+                )}
+                <div className="min-w-0">
+                  <p className="font-medium text-gray-800 text-sm">
+                    {formatCurrency(p.price)}{p.price_rent ? ` · ${formatCurrency(p.price_rent)}/tháng` : ''}
+                  </p>
+                  <p className="text-xs text-gray-500 truncate">
+                    {[p.block, p.zone, p.road].filter(Boolean).join(' · ') || '--'} · {formatArea(p.area_gross)}
+                  </p>
+                </div>
+              </div>
+
+              {p.owner_name && (
+                <p className="text-xs text-gray-500 mt-1.5 truncate">
+                  {p.owner_name} · <MaskedPhone phone={p.owner_phone} />
+                </p>
+              )}
+
+              <div className="flex items-center gap-4 mt-2 pt-2 border-t border-gray-100 text-xs">
+                <button className="text-blue-500 hover:underline" onClick={e => { e.stopPropagation(); handleEdit(p) }}>Sửa</button>
+                <button className="text-gray-500 hover:underline flex items-center gap-1" onClick={e => { e.stopPropagation(); setCartTarget(p) }}>
+                  <ShoppingCart size={12} /> Thêm vào giỏ
+                </button>
+                {isAdmin && <button className="text-red-500 hover:underline" onClick={e => { e.stopPropagation(); setDeleteId(p.id) }}>Xóa</button>}
+              </div>
+            </div>
+          ))}
+          <div className="bds-card p-2">
+            <Pagination page={page} totalPages={totalPages} total={total} perPage={20} onChange={setPage} />
+          </div>
         </div>
       </div>
 
@@ -893,12 +1058,12 @@ export default function Properties() {
           </>
         }
       >
-        {renderRangeFilterSection('Giá theo bảng giá', 'VNĐ', ADV_PRICE_RANGES, advPriceMin, advPriceMax, setAdvPriceMin, setAdvPriceMax, priceSectionOpen, setPriceSectionOpen)}
+        {renderRangeFilterSection('Giá theo bảng giá', 'VNĐ', activePriceRanges, advPriceMin, advPriceMax, setAdvPriceMin, setAdvPriceMax, priceSectionOpen, setPriceSectionOpen)}
         {renderRangeFilterSection('Diện tích đất', 'm²', ADV_AREA_RANGES, advAreaMin, advAreaMax, setAdvAreaMin, setAdvAreaMax, areaSectionOpen, setAreaSectionOpen)}
         {renderAdvFilterSection('Dự án', 'project_name', projects.map(p => ({ value: p.name, label: p.name })))}
-        {renderAdvFilterSection('Tòa', 'block', blockOptions.map(v => ({ value: v, label: v })))}
-        {renderAdvFilterSection('Phân khu', 'zone', zoneOptions.map(v => ({ value: v, label: v })))}
-        {renderAdvFilterSection('Đường', 'road', roadOptions.map(v => ({ value: v, label: v })))}
+        <SearchableFilterSection title="Tòa" selected={advFilters.block} options={blockOptions} onToggle={v => toggleAdvFilter('block', v)} />
+        <SearchableFilterSection title="Phân khu" selected={advFilters.zone} options={zoneOptions} onToggle={v => toggleAdvFilter('zone', v)} />
+        <SearchableFilterSection title="Đường" selected={advFilters.road} options={roadOptions} onToggle={v => toggleAdvFilter('road', v)} />
         {renderAdvFilterSection('Nội thất', 'standard', STANDARD_OPTIONS)}
         {renderAdvFilterSection('Phân loại', 'tag', Object.entries(PROPERTY_TAG_LABELS).map(([value, label]) => ({ value, label })))}
         {renderAdvFilterSection('Trạng thái liên hệ', 'contact_status', Object.entries(CONTACT_STATUS_LABELS).map(([value, label]) => ({ value, label })))}
@@ -957,13 +1122,11 @@ export default function Properties() {
             {unitNumberMergeMsg && <p className="text-blue-500 text-xs mt-1">{unitNumberMergeMsg}</p>}
           </div>
           <div>
-            <label className="label">Tiêu đề <span className="text-red-500">*</span></label>
-            <input className="input" {...register('title', { required: true })} placeholder="Tên căn hộ" />
-            {errors.title && <p className="text-red-500 text-xs mt-1">Bắt buộc nhập</p>}
-          </div>
-          <div>
             <label className="label">Phân khu</label>
-            <input className="input" {...register('zone')} placeholder="VD: Phân khu The Rainbow" />
+            <select className="input" {...register('zone')}>
+              <option value="">-- Chọn phân khu --</option>
+              {zones.map(z => <option key={z.id} value={z.name}>{z.name}</option>)}
+            </select>
           </div>
           <div>
             <label className="label">Tòa</label>
@@ -971,7 +1134,10 @@ export default function Properties() {
           </div>
           <div>
             <label className="label">Đường</label>
-            <input className="input" {...register('road')} placeholder="VD: Vĩnh Tiến 1" />
+            <select className="input" {...register('road')}>
+              <option value="">-- Chọn đường --</option>
+              {roads.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}
+            </select>
           </div>
           <div>
             <label className="label">Tầng</label>
@@ -1149,6 +1315,11 @@ export default function Properties() {
 
           <div className="form-full-compact form-section-header">Giao diện đăng lên web</div>
           <div>
+            <label className="label">Tiêu đề <span className="text-red-500">*</span></label>
+            <input className="input" {...register('title', { required: true })} placeholder="Tên căn hộ" />
+            {errors.title && <p className="text-red-500 text-xs mt-1">Bắt buộc nhập</p>}
+          </div>
+          <div>
             <label className="label">SĐT / Tên sale</label>
             <input className="input" {...register('sale_contact')} placeholder="VD: 0909xxxxxx - Anh Tuấn" />
           </div>
@@ -1209,7 +1380,7 @@ export default function Properties() {
             Ảnh giấy tờ / Sổ ({imageTarget?.documents_images?.length ?? 0})
           </button>
         </div>
-        <div className="grid grid-cols-3 gap-2 mb-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-4">
           {(activeGalleryImages ?? []).map((url, i) => (
             <div key={i} className="relative group">
               <img
@@ -1304,7 +1475,7 @@ export default function Properties() {
       >
         {viewing && (
           <div>
-            <div className="grid grid-cols-3 gap-3 text-sm mb-5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm mb-5">
               <div><p className="text-gray-400 text-xs">Mã tin</p><p className="font-medium">{viewing.code || '--'}</p></div>
               <div><p className="text-gray-400 text-xs">Tiêu đề</p><p className="font-medium">{viewing.title}</p></div>
               <div><p className="text-gray-400 text-xs">Dự án</p><p className="font-medium">{viewing.project_name || '--'}</p></div>
@@ -1346,11 +1517,11 @@ export default function Properties() {
             {viewing.owner_name && (
               <div className="mb-5">
                 <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Thông tin chủ nhà</p>
-                <div className="grid grid-cols-3 gap-3 text-sm bg-gray-50 rounded-lg p-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm bg-gray-50 rounded-lg p-3">
                   <div><p className="text-gray-400 text-xs">Tên chủ nhà</p><p className="font-medium">{viewing.owner_name}</p></div>
                   <div><p className="text-gray-400 text-xs">SĐT / SĐT phụ</p><p className="font-medium flex items-center gap-2"><MaskedPhone phone={viewing.owner_phone} /> / <MaskedPhone phone={viewing.owner_phone_2} /></p></div>
                   <div><p className="text-gray-400 text-xs">Trạng thái liên hệ</p><p className="font-medium">{CONTACT_STATUS_LABELS[viewing.contact_status] ?? viewing.contact_status ?? '--'}</p></div>
-                  {viewing.owner_notes && <div className="col-span-3"><p className="text-gray-400 text-xs">Ghi chú</p><p className="font-medium">{viewing.owner_notes}</p></div>}
+                  {viewing.owner_notes && <div className="col-span-2 sm:col-span-3"><p className="text-gray-400 text-xs">Ghi chú</p><p className="font-medium">{viewing.owner_notes}</p></div>}
                 </div>
               </div>
             )}
@@ -1390,7 +1561,7 @@ export default function Properties() {
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Sản phẩm tương tự</p>
                 {similarProperties.length === 0 ? (

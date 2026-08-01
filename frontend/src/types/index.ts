@@ -110,6 +110,21 @@ export interface Project {
   property_count: number
 }
 
+// Đường / phân khu dùng chung cấu trúc với Dự án — đều là kho dữ liệu tên cố định.
+export interface Road {
+  id: number
+  name: string
+  created_at: string
+  property_count: number
+}
+
+export interface Zone {
+  id: number
+  name: string
+  created_at: string
+  property_count: number
+}
+
 // 3 trạng thái áp dụng chung cho cả bán lẫn cho thuê — dùng làm fallback khi chưa rõ listing_type.
 export const PROPERTY_STATUS_LABELS: Record<string, string> = {
   available: 'Đang bán/cho thuê',

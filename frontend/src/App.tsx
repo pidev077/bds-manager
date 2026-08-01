@@ -16,6 +16,7 @@ import CartSale from '@/pages/CartSale'
 import CartRent from '@/pages/CartRent'
 import DocumentRepository from '@/pages/DocumentRepository'
 import ProjectManagement from '@/pages/ProjectManagement'
+import RoadZoneManagement from '@/pages/RoadZoneManagement'
 import CareLogTimeline from '@/pages/CareLogTimeline'
 import { useAuthStore } from '@/store/authStore'
 
@@ -58,6 +59,9 @@ export default function App() {
           } />
           <Route path="project-management" element={
             <ProtectedRoute adminOnly><ProjectManagement /></ProtectedRoute>
+          } />
+          <Route path="road-zone-management" element={
+            <ProtectedRoute adminOnly><RoadZoneManagement /></ProtectedRoute>
           } />
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Route>

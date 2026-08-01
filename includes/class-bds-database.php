@@ -309,6 +309,24 @@ class BDS_Database {
             UNIQUE KEY uniq_name (name)
         ) $charset;");
 
+        // Roads (Danh sách tên đường) — kho dữ liệu cố định, thay cho ô nhập tự do trước đây
+        dbDelta("CREATE TABLE {$wpdb->prefix}bds_roads (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            name VARCHAR(255) NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_name (name)
+        ) $charset;");
+
+        // Zones (Danh sách phân khu) — kho dữ liệu cố định, thay cho ô nhập tự do trước đây
+        dbDelta("CREATE TABLE {$wpdb->prefix}bds_zones (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            name VARCHAR(255) NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_name (name)
+        ) $charset;");
+
         // Activity Logs
         dbDelta("CREATE TABLE {$wpdb->prefix}bds_activity_logs (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -417,6 +435,31 @@ class BDS_Database {
         $wpdb->query("UPDATE {$table} SET listing_type = 'both' WHERE price > 0 AND price_rent > 0");
     }
 
+    // Tòa/Phân khu/Đường trước là ô nhập tự do — gộp toàn bộ giá trị đường/phân khu đã được nhân viên
+    // gõ tay trên các căn có sẵn thành danh sách gốc trong kho dữ liệu chung (bds_roads/bds_zones),
+    // để từ nay nhân viên chỉ cần chọn từ danh sách thay vì gõ lại. INSERT IGNORE nhờ UNIQUE KEY name
+    // nên chạy lại nhiều lần (mỗi lần nâng cấp) không tạo trùng.
+    public static function migrate_seed_roads_zones(): void {
+        global $wpdb;
+        $properties = $wpdb->prefix . 'bds_properties';
+
+        $roads = $wpdb->get_col("SELECT DISTINCT road FROM {$properties} WHERE road IS NOT NULL AND road != ''");
+        foreach ($roads as $name) {
+            $wpdb->query($wpdb->prepare(
+                "INSERT IGNORE INTO {$wpdb->prefix}bds_roads (name, created_at) VALUES (%s, %s)",
+                $name, current_time('mysql')
+            ));
+        }
+
+        $zones = $wpdb->get_col("SELECT DISTINCT zone FROM {$properties} WHERE zone IS NOT NULL AND zone != ''");
+        foreach ($zones as $name) {
+            $wpdb->query($wpdb->prepare(
+                "INSERT IGNORE INTO {$wpdb->prefix}bds_zones (name, created_at) VALUES (%s, %s)",
+                $name, current_time('mysql')
+            ));
+        }
+    }
+
     public static function drop_tables() {
         global $wpdb;
         $tables = [
@@ -424,6 +467,7 @@ class BDS_Database {
             'bds_appointments', 'bds_deposits', 'bds_transactions',
             'bds_sale_requests', 'bds_activity_logs', 'bds_notifications',
             'bds_property_owners', 'bds_cart_items', 'bds_documents', 'bds_care_logs', 'bds_projects',
+            'bds_roads', 'bds_zones',
         ];
         foreach ($tables as $table) {
             $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}{$table}");

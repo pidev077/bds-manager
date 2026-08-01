@@ -194,6 +194,20 @@ export const projectsApi = {
   delete: (id: number) => api.delete(`/projects/${id}`),
 }
 
+// ─── Roads / Zones (kho dữ liệu tên đường / phân khu cố định) ──────────────────
+export const roadsApi = {
+  list: () => api.get('/roads'),
+  create: (data: { name: string }) => api.post('/roads', data),
+  update: (id: number, data: { name: string }) => api.put(`/roads/${id}`, data),
+  delete: (id: number) => api.delete(`/roads/${id}`),
+}
+export const zonesApi = {
+  list: () => api.get('/zones'),
+  create: (data: { name: string }) => api.post('/zones', data),
+  update: (id: number, data: { name: string }) => api.put(`/zones/${id}`, data),
+  delete: (id: number) => api.delete(`/zones/${id}`),
+}
+
 // ─── Dashboard ────────────────────────────────────────────────────────────────
 export const dashboardApi = {
   stats: () => api.get('/dashboard/stats'),

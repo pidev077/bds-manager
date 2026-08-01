@@ -87,12 +87,14 @@ class BDS_API_Properties extends BDS_API_Base {
         $this->add_room_count_where($where, $vals, 'bedrooms', $request->get_param('bedrooms'));
         $this->add_room_count_where($where, $vals, 'bathrooms', $request->get_param('bathrooms'));
 
+        // Tab "Cho thuê" lọc giá theo cột price_rent (VNĐ/tháng), các tab còn lại lọc theo giá bán.
+        $price_col = $listing_type === 'rent' ? 'price_rent' : 'price';
         if ($request->get_param('price_min') !== null && $request->get_param('price_min') !== '') {
-            $where[] = 'price >= %f';
+            $where[] = "$price_col >= %f";
             $vals[]  = (float) $request->get_param('price_min');
         }
         if ($request->get_param('price_max') !== null && $request->get_param('price_max') !== '') {
-            $where[] = 'price <= %f';
+            $where[] = "$price_col <= %f";
             $vals[]  = (float) $request->get_param('price_max');
         }
         if ($request->get_param('area_min') !== null && $request->get_param('area_min') !== '') {
@@ -121,8 +123,10 @@ class BDS_API_Properties extends BDS_API_Base {
         }
 
         // Mặc định sắp theo updated_at: căn vừa được nhân viên cập nhật đẩy lên đầu danh sách, căn cũ
-        // không đụng tới vẫn còn nguyên bên dưới (không xóa/ẩn).
-        $sort  = in_array($request->get_param('sort'), ['price', 'area_gross', 'created_at', 'updated_at']) ? $request->get_param('sort') : 'updated_at';
+        // không đụng tới vẫn còn nguyên bên dưới (không xóa/ẩn). Sắp theo "price" dùng lại $price_col
+        // ở trên để tab Cho thuê sắp đúng theo giá thuê thay vì giá bán.
+        $sort_param = in_array($request->get_param('sort'), ['price', 'area_gross', 'created_at', 'updated_at']) ? $request->get_param('sort') : 'updated_at';
+        $sort  = $sort_param === 'price' ? $price_col : $sort_param;
         $order = strtoupper($request->get_param('order') ?? 'DESC') === 'ASC' ? 'ASC' : 'DESC';
 
         BDS_Activity_Logger::log_view('property');

@@ -9,7 +9,7 @@
 
 defined('ABSPATH') || exit;
 
-define('BDS_VERSION', '1.15.0');
+define('BDS_VERSION', '1.16.0');
 define('BDS_PLUGIN_FILE', __FILE__);
 define('BDS_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('BDS_PLUGIN_URL', plugin_dir_url(__FILE__));
@@ -35,6 +35,8 @@ require_once BDS_PLUGIN_DIR . 'includes/api/class-bds-api-cart.php';
 require_once BDS_PLUGIN_DIR . 'includes/api/class-bds-api-documents.php';
 require_once BDS_PLUGIN_DIR . 'includes/api/class-bds-api-care-logs.php';
 require_once BDS_PLUGIN_DIR . 'includes/api/class-bds-api-projects.php';
+require_once BDS_PLUGIN_DIR . 'includes/api/class-bds-api-roads.php';
+require_once BDS_PLUGIN_DIR . 'includes/api/class-bds-api-zones.php';
 require_once BDS_PLUGIN_DIR . 'includes/api/class-bds-api-dashboard.php';
 
 function bds_seed_default_projects() {
@@ -66,6 +68,7 @@ add_action('plugins_loaded', function () {
         BDS_Database::migrate_tags();
         BDS_Database::migrate_listing_types();
         BDS_Database::migrate_tag_exclusive();
+        BDS_Database::migrate_seed_roads_zones();
         update_option('bds_version', BDS_VERSION);
     }
 });
@@ -86,6 +89,8 @@ add_action('rest_api_init', function () {
     (new BDS_API_Documents())->register_routes();
     (new BDS_API_Care_Logs())->register_routes();
     (new BDS_API_Projects())->register_routes();
+    (new BDS_API_Roads())->register_routes();
+    (new BDS_API_Zones())->register_routes();
     (new BDS_API_Dashboard())->register_routes();
 });
 
@@ -163,7 +168,7 @@ add_action('admin_head', function () {
     ?>
     <style>
         #adminmenuwrap, #adminmenuback { display: none !important; }
-        #wpcontent { margin-left: 0 !important; }
+        #wpcontent { margin-left: 0 !important; padding-left: 0 !important; }
         #wpbody-content { padding-bottom: 0 !important; }
         .wrap { margin: 0 !important; }
         #wpfooter { display: none !important; }

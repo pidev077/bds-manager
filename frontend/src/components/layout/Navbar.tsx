@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { NavLink, useNavigate } from 'react-router-dom'
-import { Bell, ChevronDown, User, LogOut, BarChart2, Activity, Users, LayoutGrid, CalendarClock, Target, ReceiptText, UserCog, Building2 } from 'lucide-react'
+import { Bell, ChevronDown, User, LogOut, BarChart2, Activity, Users, LayoutGrid, CalendarClock, Target, ReceiptText, UserCog, Building2, MapPin, Menu, X } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { notificationsApi } from '@/lib/api'
 import { useAuthStore } from '@/store/authStore'
@@ -35,6 +35,7 @@ const NAV_ITEMS: NavItem[] = [
       { label: 'Quản lý giao dịch / Hoa hồng', to: '/transactions', icon: BarChart2 },
       { label: 'Yêu cầu tạo mới Sale', to: '/sale-management', icon: UserCog },
       { label: 'Quản lý dự án', to: '/project-management', icon: Building2, adminOnly: true },
+      { label: 'Quản lý đường / phân khu', to: '/road-zone-management', icon: MapPin, adminOnly: true },
       { label: 'Nhật ký hoạt động', to: '/activity', icon: Activity, adminOnly: true },
       { label: 'Quản lý nhân viên', to: '/users', icon: Users, adminOnly: true },
     ],
@@ -48,6 +49,7 @@ export default function Navbar() {
   const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number } | null>(null)
   const [showNotif, setShowNotif] = useState(false)
   const [showUserMenu, setShowUserMenu] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const navigate = useNavigate()
   const qc = useQueryClient()
 
@@ -95,14 +97,22 @@ export default function Navbar() {
     <nav className="bg-white border-b border-gray-200 sticky top-0 z-40 shadow-sm">
       <div className="max-w-[1600px] mx-auto px-4">
         <div className="flex items-center h-14 gap-1">
+          {/* Hamburger (mobile only) */}
+          <button
+            className="lg:hidden p-2 -ml-1 text-gray-600 hover:bg-gray-100 rounded-md shrink-0"
+            onClick={e => { e.stopPropagation(); setMobileMenuOpen(true) }}
+          >
+            <Menu size={20} />
+          </button>
+
           {/* Logo */}
           <div className="flex items-center gap-2 mr-4 shrink-0 cursor-pointer" onClick={() => navigate('/dashboard')}>
             <LayoutGrid size={20} className="text-brand" />
             <span className="font-bold text-base text-gray-800 hidden sm:block">QT AGENT</span>
           </div>
 
-          {/* Nav items */}
-          <div className="flex items-center gap-0.5 overflow-x-auto flex-1 scrollbar-none">
+          {/* Nav items (desktop) */}
+          <div className="hidden lg:flex items-center gap-0.5 overflow-x-auto flex-1 scrollbar-none">
             {NAV_ITEMS.map(item => {
               if (item.adminOnly && !user?.is_admin && !user?.is_manager) return null
               if (!item.dropdown && item.segment && !user?.is_admin && !user?.is_manager && user?.segment && user.segment !== 'both' && user.segment !== item.segment) return null
@@ -170,7 +180,7 @@ export default function Navbar() {
           </div>
 
           {/* Right side */}
-          <div className="flex items-center gap-2 shrink-0 ml-2">
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
             {/* Notifications */}
             <div className="relative" onClick={e => e.stopPropagation()}>
               <button
@@ -265,6 +275,69 @@ export default function Navbar() {
           </div>
         </div>
       </div>
+
+      {/* Mobile nav drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden">
+          <div className="absolute inset-0 bg-black/50" onClick={() => setMobileMenuOpen(false)} />
+          <div className="absolute left-0 top-0 h-full w-72 max-w-[85vw] bg-white shadow-2xl flex flex-col animate-drawer-in-left">
+            <div className="flex items-center justify-between px-4 h-14 border-b border-gray-200 shrink-0">
+              <div className="flex items-center gap-2">
+                <LayoutGrid size={20} className="text-brand" />
+                <span className="font-bold text-base text-gray-800">QT AGENT</span>
+              </div>
+              <button
+                className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-full"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto py-2">
+              {NAV_ITEMS.map(item => {
+                if (item.adminOnly && !user?.is_admin && !user?.is_manager) return null
+                if (!item.dropdown && item.segment && !user?.is_admin && !user?.is_manager && user?.segment && user.segment !== 'both' && user.segment !== item.segment) return null
+
+                if (item.dropdown) {
+                  const visibleSub = item.dropdown.filter(sub => !sub.adminOnly || user?.is_admin || user?.is_manager)
+                  if (visibleSub.length === 0) return null
+                  return (
+                    <div key={item.label}>
+                      <p className="px-4 pt-3 pb-1 text-xs font-semibold text-gray-400 uppercase tracking-wide">{item.label}</p>
+                      {visibleSub.map(sub => (
+                        <NavLink
+                          key={sub.to}
+                          to={sub.to}
+                          onClick={() => setMobileMenuOpen(false)}
+                          className={({ isActive }) =>
+                            `flex items-center gap-2.5 px-4 py-2.5 text-sm ${isActive ? 'text-brand font-semibold bg-blue-50' : 'text-gray-600 hover:bg-gray-50'}`
+                          }
+                        >
+                          {sub.icon && <sub.icon size={16} />}
+                          {sub.label}
+                        </NavLink>
+                      ))}
+                    </div>
+                  )
+                }
+
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to!}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={({ isActive }) =>
+                      `flex items-center px-4 py-2.5 text-sm ${isActive ? 'text-brand font-semibold bg-blue-50' : 'text-gray-600 hover:bg-gray-50'}`
+                    }
+                  >
+                    {item.label}
+                  </NavLink>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </nav>
   )
 }

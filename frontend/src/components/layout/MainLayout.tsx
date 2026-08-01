@@ -37,7 +37,7 @@ export default function MainLayout() {
     <div className="min-h-screen bg-gray-100 flex flex-col">
       <Navbar />
       <main className="flex-1 overflow-auto">
-        <div className="max-w-[1600px] mx-auto px-4 py-5">
+        <div className="max-w-[1600px] mx-auto px-3 py-3 sm:px-4 sm:py-5">
           <Outlet />
         </div>
       </main>
