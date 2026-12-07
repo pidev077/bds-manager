@@ -72,6 +72,8 @@ export const propertiesApi = {
   get:  (id: number) => api.get(`/properties/${id}`),
   similar: (id: number) => api.get(`/properties/${id}/similar`),
   sameOwner: (id: number) => api.get(`/properties/${id}/same-owner`),
+  priceHistory: (id: number) => api.get(`/properties/${id}/price-history`),
+  descriptionHistory: (id: number) => api.get(`/properties/${id}/description-history`),
   checkUnitNumber: (params: { unit_number: string; listing_type: string; exclude_id?: number }) => api.get('/properties/check-unit-number', { params }),
   filterOptions: () => api.get('/properties/filter-options'),
   updatedTodayCounts: () => api.get('/properties/updated-today-counts'),
@@ -93,6 +95,10 @@ export const customersApi = {
   update: (id: number, data: unknown) => api.put(`/customers/${id}`, data),
   delete: (id: number) => api.delete(`/customers/${id}`),
   filterOptions: () => api.get('/customers/filter-options'),
+  claim: (id: number, note: string) => api.post(`/customers/${id}/claim`, { note }),
+  release: (id: number) => api.post(`/customers/${id}/release`),
+  claims: (status = 'pending') => api.get('/customer-claims', { params: { status } }),
+  decideClaim: (id: number, decision: 'approve' | 'reject') => api.post(`/customer-claims/${id}/${decision}`),
 }
 
 // ─── Needs ────────────────────────────────────────────────────────────────────
@@ -167,8 +173,10 @@ export const usersApi = {
 
 // ─── Cart ─────────────────────────────────────────────────────────────────────
 export const cartApi = {
-  list: (customerId: number, listingType?: 'sale' | 'rent') => api.get('/cart', { params: { customer_id: customerId, listing_type: listingType } }),
-  add: (data: { customer_id: number; property_id: number }) => api.post('/cart', data),
+  // Giỏ hàng cá nhân của tài khoản đang đăng nhập — không gắn khách hàng.
+  list: (listingType?: 'sale' | 'rent') => api.get('/cart', { params: { listing_type: listingType } }),
+  propertyIds: () => api.get<number[]>('/cart/property-ids'),
+  add: (data: { property_id: number }) => api.post('/cart', data),
   remove: (id: number) => api.delete(`/cart/${id}`),
 }
 
@@ -187,11 +195,15 @@ export const careLogsApi = {
 }
 
 // ─── Projects ─────────────────────────────────────────────────────────────────
+type ProjectPayload = { name: string; web_description?: string; video_url?: string; is_published?: boolean }
 export const projectsApi = {
   list: () => api.get('/projects'),
-  create: (data: { name: string }) => api.post('/projects', data),
-  update: (id: number, data: { name: string }) => api.put(`/projects/${id}`, data),
+  create: (data: ProjectPayload) => api.post('/projects', data),
+  update: (id: number, data: ProjectPayload) => api.put(`/projects/${id}`, data),
   delete: (id: number) => api.delete(`/projects/${id}`),
+  uploadImage: (id: number, formData: FormData) =>
+    api.post(`/projects/${id}/images`, formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+  deleteImage: (id: number, url: string) => api.delete(`/projects/${id}/images`, { params: { url } }),
 }
 
 // ─── Roads / Zones (kho dữ liệu tên đường / phân khu cố định) ──────────────────

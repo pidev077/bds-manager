@@ -1,17 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, Search, SlidersHorizontal, Phone, History, Trash2 } from 'lucide-react'
+import { Plus, Search, SlidersHorizontal, Phone, History, Trash2, Building2, User as UserIcon, HandHelping, Undo2, Inbox } from 'lucide-react'
 import { customersApi, careLogsApi, usersApi } from '@/lib/api'
-import { useAuthStore } from '@/store/authStore'
-import { formatDate, formatDateTime, getInitials, getAvatarColor } from '@/lib/utils'
-import type { Customer, CareLog, User } from '@/types'
+import { useAuthStore, canEditRecord, canEditCustomer, canCareCustomer, canDeleteCareLog } from '@/store/authStore'
+import { formatDateTime, getInitials, getAvatarColor } from '@/lib/utils'
+import type { Customer, CareLog, User, CustomerClaim } from '@/types'
 import {
   CARE_LOG_TYPE_LABELS,
   LEAD_CLASSIFICATION_LABELS, LEAD_CLASSIFICATION_COLORS,
   CUSTOMER_DEMAND_TYPE_LABELS, CUSTOMER_TYPE_LABELS,
   CUSTOMER_DEAL_STATUS_LABELS, CUSTOMER_DEAL_STATUS_COLORS,
   CUSTOMER_FINANCE_BUY_LABELS, CUSTOMER_FINANCE_RENT_LABELS, CUSTOMER_FINANCE_ALL_LABELS,
-  PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS,
+  PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS, CUSTOMER_SOURCES,
 } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
 import LoadingState from '@/components/ui/LoadingState'
@@ -30,7 +31,7 @@ const TABS = [
   { label: 'Người giới thiệu', value: 'referrer' },
 ]
 
-const SOURCES = ['Facebook', 'Zalo', 'Website', 'Giới thiệu', 'Sự kiện', 'Telemarketing', 'idp-form-submission', 'Khác']
+const SOURCES = CUSTOMER_SOURCES
 
 // Các tiêu chí "lọc sâu" chưa có ô lọc riêng ở đầu trang — gom vào sidebar Bộ lọc nâng cao, giống hệt
 // Kho sản phẩm: mỗi tiêu chí cho check nhiều giá trị cùng lúc.
@@ -47,6 +48,7 @@ type FormData = {
   demand_type: string; customer_type: string; finance_type: string; zone_preference: string
   deal_status: string; property_type_interest: string; area_interest: string; direction_interest: string
   notes: string
+  scope: 'company' | 'personal'; assigned_to: number
 }
 
 export default function Customers() {
@@ -62,7 +64,84 @@ export default function Customers() {
   const [openAdvFilter, setOpenAdvFilter] = useState(false)
   const [advFilters, setAdvFilters] = useState<Record<AdvFilterField, string[]>>(EMPTY_ADV_FILTERS)
   const isAdmin = !!useAuthStore(s => s.user)?.is_admin
+  const currentUser = useAuthStore(s => s.user)
+  const canEditRow = (row: Customer) => canEditCustomer(currentUser, row)
+  const isPriv = isAdmin || !!currentUser?.is_manager
   const qc = useQueryClient()
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  // Phạm vi: Tất cả / Khách chung công ty / Khách riêng của tôi (+ admin/quản lý: khách riêng của mọi sale).
+  const [searchParams, setSearchParams] = useSearchParams()
+  type ScopeTab = 'all' | 'company' | 'mine' | 'personal'
+  const scopeParam = searchParams.get('scope')
+  const scopeTab: ScopeTab = scopeParam === 'company' || scopeParam === 'mine' || (scopeParam === 'personal' && isPriv) ? scopeParam : 'all'
+  const setScopeTab = (v: ScopeTab) => setSearchParams(v === 'all' ? {} : { scope: v }, { replace: true })
+  const SCOPE_TABS: { value: typeof scopeTab; label: string; icon: React.ElementType }[] = [
+    { value: 'all', label: 'Tất cả', icon: Inbox },
+    { value: 'company', label: 'Khách chung công ty', icon: Building2 },
+    { value: 'mine', label: 'Khách riêng của tôi', icon: UserIcon },
+    ...(isPriv ? [{ value: 'personal' as const, label: 'Khách riêng của mọi sale', icon: UserIcon }] : []),
+  ]
+
+  // Xin nhận khách chung / duyệt yêu cầu (admin)
+  const [claimTarget, setClaimTarget] = useState<Customer | null>(null)
+  const [claimNote, setClaimNote] = useState('')
+  const [releaseTarget, setReleaseTarget] = useState<Customer | null>(null)
+  const [openClaims, setOpenClaims] = useState(false)
+
+  useEffect(() => {
+    const st = location.state as { openClaims?: boolean; openCustomerId?: number } | null
+    if (!st) return
+    if (st.openClaims && isAdmin) setOpenClaims(true)
+    if (st.openCustomerId) customersApi.get(st.openCustomerId).then(r => { setSearch(r.data.full_name); setScopeTab('all'); setPage(1) }).catch(() => {})
+    navigate(location.pathname + location.search, { replace: true, state: null })
+  }, [location.state]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Menu "Duyệt yêu cầu nhận khách" → /customers?claims=1
+  useEffect(() => {
+    if (searchParams.get('claims') !== '1') return
+    if (isAdmin) setOpenClaims(true)
+    const next = new URLSearchParams(searchParams); next.delete('claims')
+    setSearchParams(next, { replace: true })
+  }, [searchParams]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setPage(1) }, [scopeTab])
+
+  const { data: claimsData } = useQuery({
+    queryKey: ['customer-claims'],
+    queryFn: () => customersApi.claims('pending'),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
+  })
+  const claims: CustomerClaim[] = claimsData?.data ?? []
+
+  const claimMutation = useMutation({
+    mutationFn: () => customersApi.claim(claimTarget!.id, claimNote),
+    onSuccess: () => {
+      toast.success('Đã gửi yêu cầu nhận khách — chờ admin duyệt')
+      setClaimTarget(null); setClaimNote('')
+      qc.invalidateQueries({ queryKey: ['customers'] })
+    },
+    onError: (err: unknown) => toast.error((err as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Có lỗi xảy ra!'),
+  })
+  const releaseMutation = useMutation({
+    mutationFn: (id: number) => customersApi.release(id),
+    onSuccess: () => {
+      toast.success('Đã trả khách về kho khách chung')
+      setReleaseTarget(null)
+      qc.invalidateQueries({ queryKey: ['customers'] })
+    },
+    onError: () => toast.error('Không trả khách được'),
+  })
+  const decideMutation = useMutation({
+    mutationFn: ({ id, decision }: { id: number; decision: 'approve' | 'reject' }) => customersApi.decideClaim(id, decision),
+    onSuccess: (_r, v) => {
+      toast.success(v.decision === 'approve' ? 'Đã duyệt — khách thành khách riêng của sale đó' : 'Đã từ chối yêu cầu')
+      qc.invalidateQueries({ queryKey: ['customer-claims'] })
+      qc.invalidateQueries({ queryKey: ['customers'] })
+    },
+    onError: (err: unknown) => toast.error((err as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Có lỗi xảy ra!'),
+  })
 
   // "Phân khu quan tâm" là ô nhập tự do nên không có danh sách cố định như dự án — lấy các giá trị
   // đã từng nhập (trong phạm vi khách đang xem) để hiện checkbox ở sidebar nâng cao, giống hệt cách
@@ -113,6 +192,7 @@ export default function Customers() {
     direction_interest: advFilters.direction_interest.join(',') || undefined,
     updated_by: advFilters.updated_by.join(',') || undefined,
   }
+  if (scopeTab !== 'all') params.scope = scopeTab
   if (tab === 'not_connected') params.connection_status = 'not_connected'
   if (tab === 'connected') params.connection_status = 'connected'
   if (tab === 'referrer') params.tab = 'referrer'
@@ -129,6 +209,7 @@ export default function Customers() {
   const { register, handleSubmit, reset, watch, setValue, formState: { errors } } = useForm<FormData>()
   // Tài chính đổi cả bộ tùy chọn theo Nhu cầu (mua/thuê) — theo dõi để hiện đúng thang tiền bên dưới.
   const demandType = watch('demand_type')
+  const formScope = watch('scope')
   const financeOptions = demandType === 'rent' ? CUSTOMER_FINANCE_RENT_LABELS : CUSTOMER_FINANCE_BUY_LABELS
 
   const saveMutation = useMutation({
@@ -148,6 +229,12 @@ export default function Customers() {
   })
 
   const handleEdit = (c: Customer) => {
+    if (!canEditRow(c)) {
+      toast.error(c.scope === 'company'
+        ? 'Khách chung chỉ admin được sửa thông tin — bạn có thể ghi nhật ký chăm sóc hoặc bấm "Xin nhận"'
+        : 'Bạn chỉ có quyền xem — khách này do sale khác phụ trách')
+      return
+    }
     setEditing(c)
     reset({
       code: c.code, full_name: c.full_name, phone: c.phone, email: c.email, source_detail: c.source_detail,
@@ -155,6 +242,7 @@ export default function Customers() {
       demand_type: c.demand_type, customer_type: c.customer_type, finance_type: c.finance_type, zone_preference: c.zone_preference,
       deal_status: c.deal_status, property_type_interest: c.property_type_interest, area_interest: c.area_interest, direction_interest: c.direction_interest,
       notes: c.notes,
+      scope: c.scope || 'personal', assigned_to: c.assigned_to,
     })
     setOpenForm(true)
   }
@@ -185,10 +273,35 @@ export default function Customers() {
     <div>
       <div className="page-header">
         <h1 className="page-title">Danh sách khách hàng</h1>
-        <button className="btn-primary" onClick={() => { setEditing(null); reset({ connection_status: 'not_connected', demand_type: 'buy', deal_status: 'in_progress' }); setOpenForm(true) }}>
+        <button className="btn-primary" onClick={() => { setEditing(null); reset({ connection_status: 'not_connected', demand_type: 'buy', deal_status: 'in_progress', scope: 'personal', assigned_to: currentUser?.id }); setOpenForm(true) }}>
           <Plus size={16} /> Tạo mới
         </button>
       </div>
+
+      {/* Phạm vi khách: chung / riêng */}
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        {SCOPE_TABS.map(s => (
+          <button
+            key={s.value}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm border transition-colors ${scopeTab === s.value ? (s.value === 'company' ? 'bg-blue-600 border-blue-600 text-white' : 'bg-brand border-brand text-white') : 'bg-white border-gray-200 text-gray-600 hover:border-gray-300'}`}
+            onClick={() => { setScopeTab(s.value); setPage(1) }}
+          >
+            <s.icon size={14} /> {s.label}
+          </button>
+        ))}
+        {isAdmin && (
+          <button className={`ml-auto btn-secondary gap-2 ${claims.length ? '!border-orange-400 !text-orange-600' : ''}`} onClick={() => setOpenClaims(true)}>
+            <HandHelping size={14} /> Yêu cầu nhận khách
+            {claims.length > 0 && <span className="bg-orange-500 text-white text-[10px] font-bold rounded-full px-1.5">{claims.length}</span>}
+          </button>
+        )}
+      </div>
+      {scopeTab === 'company' && (
+        <p className="text-xs text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2 mb-3">
+          Khách chung của công ty: mọi sale đều xem và <b>ghi nhật ký chăm sóc</b> được (nhật ký ghi rõ ai chăm sóc, lúc nào). Sửa thông tin khách chỉ admin.
+          Muốn nhận khách về làm khách riêng → bấm <b>"Xin nhận"</b>, admin duyệt.
+        </p>
+      )}
 
       {/* Tabs */}
       <div className="tab-nav">
@@ -238,9 +351,19 @@ export default function Customers() {
                         {getInitials(c.full_name)}
                       </div>
                       <div>
-                        <p className="font-medium text-gray-800 cursor-pointer hover:text-brand" onClick={() => handleEdit(c)}>
+                        <p className="font-medium text-gray-800 cursor-pointer hover:text-brand" onClick={() => canEditRow(c) ? handleEdit(c) : setCareCustomer(c)}>
                           {c.full_name}
                         </p>
+                        {c.scope === 'company' ? (
+                          <span className="inline-flex items-center gap-1 mt-0.5 text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded px-1.5 py-px">
+                            <Building2 size={10} /> KHÁCH CHUNG
+                            {isAdmin && !!c.claim_pending_count && <span className="text-orange-600">· {c.claim_pending_count} xin nhận</span>}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 mt-0.5 text-[10px] text-gray-500 bg-gray-50 border border-gray-200 rounded px-1.5 py-px">
+                            <UserIcon size={10} /> Riêng · {c.assigned_to === currentUser?.id ? 'của tôi' : (c.assigned_to_name || '--')}
+                          </span>
+                        )}
                         {c.phone && (
                           <p className="text-xs text-gray-400 flex items-center gap-1 mt-0.5">
                             <Phone size={10} /> {c.phone}
@@ -261,14 +384,22 @@ export default function Customers() {
                   <td className="table-cell text-gray-500">{c.area_interest || '--'}</td>
                   <td className="table-cell text-gray-500">{c.direction_interest || '--'}</td>
                   <td className="table-cell text-gray-500 max-w-[180px] truncate" title={c.notes}>{c.notes || '--'}</td>
-                  <td className="table-cell text-gray-400">{formatDate(c.updated_at)}</td>
+                  <td className="table-cell text-gray-400 whitespace-nowrap">{formatDateTime(c.updated_at)}</td>
                   <td className="table-cell text-gray-500">{c.updated_by_name || '--'}</td>
                   <td className="table-cell">
                     <div className="flex gap-2">
-                      <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(c)}>Sửa</button>
+                      {canEditRow(c) && <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(c)}>Sửa</button>}
                       <button className="text-xs text-gray-500 hover:underline flex items-center gap-1" onClick={() => setCareCustomer(c)}>
                         <History size={12} /> Nhật ký
                       </button>
+                      {c.scope === 'company' && !isAdmin && (
+                        c.my_claim_pending
+                          ? <span className="text-xs text-orange-500 whitespace-nowrap">Đã xin nhận · chờ duyệt</span>
+                          : <button className="text-xs text-blue-600 hover:underline flex items-center gap-1 whitespace-nowrap" onClick={() => { setClaimTarget(c); setClaimNote('') }}><HandHelping size={12} /> Xin nhận</button>
+                      )}
+                      {c.scope !== 'company' && canEditRecord(currentUser, c) && (
+                        <button className="text-xs text-gray-500 hover:underline flex items-center gap-1 whitespace-nowrap" title="Trả khách về kho khách chung của công ty" onClick={() => setReleaseTarget(c)}><Undo2 size={12} /> Trả về chung</button>
+                      )}
                       {isAdmin && <button className="text-xs text-red-500 hover:underline" onClick={() => setDeleteId(c.id)}>Xóa</button>}
                     </div>
                   </td>
@@ -405,11 +536,79 @@ export default function Customers() {
               {DIRECTION_OPTIONS.map(d => <option key={d} value={d}>{d}</option>)}
             </select>
           </div>
+          {isAdmin && (
+            <>
+              <div>
+                <label className="label">Loại khách hàng</label>
+                <select className="input" {...register('scope')}>
+                  <option value="personal">Khách riêng (1 sale phụ trách)</option>
+                  <option value="company">Khách chung công ty (ai cũng chăm sóc)</option>
+                </select>
+              </div>
+              {formScope !== 'company' && (
+                <div>
+                  <label className="label">Sale phụ trách</label>
+                  <select className="input" {...register('assigned_to', { valueAsNumber: true })}>
+                    {staffUsers.map(u => <option key={u.id} value={u.id}>{u.display_name}</option>)}
+                  </select>
+                </div>
+              )}
+            </>
+          )}
           <div className="form-full">
             <label className="label">Ghi chú</label>
             <textarea className="input" rows={3} {...register('notes')} placeholder="Ghi chú thêm..." />
           </div>
         </form>
+      </Modal>
+
+      {/* Xin nhận khách chung */}
+      <Modal
+        open={!!claimTarget}
+        onClose={() => setClaimTarget(null)}
+        title={`Xin nhận khách: ${claimTarget?.full_name ?? ''}`}
+        size="sm"
+        footer={<>
+          <button className="btn-secondary" onClick={() => setClaimTarget(null)}>Hủy</button>
+          <button className="btn-primary" disabled={claimMutation.isPending} onClick={() => claimMutation.mutate()}>{claimMutation.isPending ? 'Đang gửi...' : 'Gửi yêu cầu'}</button>
+        </>}
+      >
+        <p className="text-sm text-gray-600 mb-3">Khách chung của công ty. Gửi yêu cầu để admin duyệt chuyển khách thành <b>khách riêng của bạn</b>.</p>
+        <label className="label">Lý do (không bắt buộc)</label>
+        <textarea className="input" rows={3} value={claimNote} onChange={e => setClaimNote(e.target.value)} placeholder="VD: Khách đã hẹn xem nhà với em ngày 10/12" />
+      </Modal>
+
+      {/* Trả khách riêng về kho chung */}
+      <ConfirmDialog
+        open={!!releaseTarget}
+        onClose={() => setReleaseTarget(null)}
+        onConfirm={() => releaseTarget && releaseMutation.mutate(releaseTarget.id)}
+        loading={releaseMutation.isPending}
+        title="Trả khách về kho chung"
+        message={`Khách "${releaseTarget?.full_name ?? ''}" sẽ thành khách chung của công ty: mọi sale đều chăm sóc được, bạn không còn là người phụ trách. Tiếp tục?`}
+      />
+
+      {/* Admin: duyệt yêu cầu nhận khách */}
+      <Modal open={openClaims} onClose={() => setOpenClaims(false)} title="Yêu cầu nhận khách chung" size="lg">
+        {claims.length === 0 ? (
+          <EmptyState message="Không có yêu cầu nào đang chờ duyệt" />
+        ) : (
+          <div className="divide-y divide-gray-100">
+            {claims.map(cl => (
+              <div key={cl.id} className="flex items-start justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm"><b>{cl.requested_by_name || '--'}</b> xin nhận <b>{cl.customer_name}</b> <span className="text-gray-400">{cl.customer_phone}</span></p>
+                  {cl.note && <p className="text-sm text-gray-600 mt-0.5">“{cl.note}”</p>}
+                  <p className="text-xs text-gray-400 mt-0.5">{formatDateTime(cl.created_at)}{claims.filter(x => x.customer_id === cl.customer_id).length > 1 && <span className="text-orange-500"> · {claims.filter(x => x.customer_id === cl.customer_id).length} người cùng xin khách này</span>}</p>
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <button className="btn-secondary text-xs" disabled={decideMutation.isPending} onClick={() => decideMutation.mutate({ id: cl.id, decision: 'reject' })}>Từ chối</button>
+                  <button className="btn-primary text-xs" disabled={decideMutation.isPending} onClick={() => decideMutation.mutate({ id: cl.id, decision: 'approve' })}>Duyệt</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </Modal>
 
       <ConfirmDialog
@@ -425,7 +624,10 @@ export default function Customers() {
         title={`Nhật ký chăm sóc - ${careCustomer?.full_name ?? ''}`}
         size="lg"
       >
-        <div className="flex gap-2 mb-4">
+        {!canCareCustomer(currentUser, careCustomer) && (
+          <p className="text-xs text-gray-500 bg-gray-50 rounded px-3 py-2 mb-4">Chỉ xem — khách này do sale khác phụ trách, bạn không thêm/xoá nhật ký được.</p>
+        )}
+        {canCareCustomer(currentUser, careCustomer) && <div className="flex gap-2 mb-4">
           <select className="input w-40" value={newLogType} onChange={e => setNewLogType(e.target.value)}>
             {Object.entries(CARE_LOG_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
@@ -433,7 +635,7 @@ export default function Customers() {
           <button className="btn-primary" disabled={!newLogContent.trim() || addLogMutation.isPending} onClick={() => addLogMutation.mutate()}>
             <Plus size={16} /> Thêm
           </button>
-        </div>
+        </div>}
 
         {careLogs.length === 0 ? (
           <EmptyState message="Chưa có nhật ký chăm sóc nào" />
@@ -444,7 +646,7 @@ export default function Customers() {
                 <span className="absolute -left-[26px] top-0.5 w-3 h-3 rounded-full bg-brand border-2 border-white" />
                 <div className="flex items-center justify-between">
                   <p className="text-xs text-gray-400">{formatDateTime(log.log_date)}</p>
-                  <button className="text-gray-300 hover:text-red-500" onClick={() => deleteLogMutation.mutate(log.id)}>
+                  <button className={`text-gray-300 hover:text-red-500 ${canDeleteCareLog(currentUser, careCustomer, log) ? '' : 'hidden'}`} onClick={() => deleteLogMutation.mutate(log.id)}>
                     <Trash2 size={12} />
                   </button>
                 </div>

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search } from 'lucide-react'
 import { usersApi } from '@/lib/api'
-import { formatDate } from '@/lib/utils'
+import { formatDateTime } from '@/lib/utils'
 import type { User } from '@/types'
 import { SEGMENT_LABELS } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
@@ -111,7 +111,7 @@ export default function UserManagement() {
                   <td className="table-cell">
                     <Badge label={SEGMENT_LABELS[u.segment] ?? u.segment} color={(SEGMENT_COLORS[u.segment] ?? 'gray') as never} />
                   </td>
-                  <td className="table-cell text-gray-400">{formatDate(u.registered)}</td>
+                  <td className="table-cell text-gray-400 whitespace-nowrap">{formatDateTime(u.registered)}</td>
                   <td className="table-cell">
                     <div className="flex gap-2">
                       <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(u)}>Sửa</button>

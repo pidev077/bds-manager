@@ -3,8 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, SlidersHorizontal, ArrowUpDown, Download } from 'lucide-react'
 import { needsApi, customersApi, usersApi } from '@/lib/api'
-import { formatDate } from '@/lib/utils'
-import { useAuthStore } from '@/store/authStore'
+import { formatDateTime } from '@/lib/utils'
+import { useAuthStore, canEditRecord, VIEW_ONLY_MESSAGE } from '@/store/authStore'
 import type { Need } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
 import LoadingState from '@/components/ui/LoadingState'
@@ -116,7 +116,7 @@ export default function Tasks() {
       ACTIVITY_LABELS[n.activity_status] ?? n.activity_status ?? '',
       n.score ?? '',
       n.assigned_to_name || '',
-      formatDate(n.created_at),
+      formatDateTime(n.created_at),
     ])
     downloadCsv(`cong-viec-${tab}-${Date.now()}.csv`, [header, ...rows])
   }
@@ -145,6 +145,7 @@ export default function Tasks() {
   })
 
   const handleEdit = (n: Need) => {
+    if (!canEditRecord(user, n)) { toast.error(VIEW_ONLY_MESSAGE); return }
     setEditing(n)
     reset({
       title: n.title, customer_id: n.customer_id,
@@ -260,13 +261,13 @@ export default function Tasks() {
                       )}
                       <div className="flex items-center justify-between mt-2">
                         <span className="text-xs text-gray-400">{need.project_preference || '--'}</span>
-                        <span className="text-xs text-gray-400">{formatDate(need.created_at)}</span>
+                        <span className="text-xs text-gray-400">{formatDateTime(need.created_at)}</span>
                       </div>
                       <div className="flex gap-2 mt-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button
+                        {canEditRecord(user, need) && <button
                           className="text-xs text-blue-500 hover:underline"
                           onClick={e => { e.stopPropagation(); handleEdit(need) }}
-                        >Sửa</button>
+                        >Sửa</button>}
                         <button
                           className="text-xs text-red-500 hover:underline"
                           onClick={e => { e.stopPropagation(); setDeleteId(need.id) }}

@@ -92,6 +92,7 @@ class BDS_Database {
             direction_interest VARCHAR(50) DEFAULT NULL,
             notes TEXT DEFAULT NULL,
             metadata LONGTEXT DEFAULT NULL,
+            scope VARCHAR(20) NOT NULL DEFAULT 'personal',
             assigned_to BIGINT UNSIGNED NOT NULL,
             created_by BIGINT UNSIGNED NOT NULL,
             updated_by BIGINT UNSIGNED DEFAULT NULL,
@@ -102,7 +103,8 @@ class BDS_Database {
             KEY idx_assigned_to (assigned_to),
             KEY idx_created_by (created_by),
             KEY idx_phone (phone),
-            KEY idx_deal_status (deal_status)
+            KEY idx_deal_status (deal_status),
+            KEY idx_scope (scope)
         ) $charset;");
 
         // Needs (Nhu cầu mua)
@@ -249,26 +251,38 @@ class BDS_Database {
             selling_price DECIMAL(20,2) DEFAULT NULL,
             commission_rate DECIMAL(5,2) DEFAULT NULL,
             notes TEXT DEFAULT NULL,
+            customer_id BIGINT UNSIGNED DEFAULT NULL,
             assigned_to BIGINT UNSIGNED NOT NULL,
             created_by BIGINT UNSIGNED NOT NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             KEY idx_property_id (property_id),
+            KEY idx_customer_id (customer_id),
             KEY idx_assigned_to (assigned_to)
         ) $charset;");
 
-        // Cart Items (Giỏ hàng theo khách)
+        // Cart Items (Giỏ hàng cá nhân của từng sale — chủ giỏ là added_by; customer_id chỉ còn ở dòng cũ
+        // thời giỏ-theo-khách, dòng mới để NULL)
         dbDelta("CREATE TABLE {$wpdb->prefix}bds_cart_items (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            customer_id BIGINT UNSIGNED NOT NULL,
+            customer_id BIGINT UNSIGNED DEFAULT NULL,
             property_id BIGINT UNSIGNED NOT NULL,
             added_by BIGINT UNSIGNED NOT NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             UNIQUE KEY uniq_customer_property (customer_id, property_id),
-            KEY idx_customer_id (customer_id)
+            KEY idx_customer_id (customer_id),
+            KEY idx_added_by_property (added_by, property_id)
         ) $charset;");
+        // dbDelta không đổi NOT NULL → NULL cho cột có sẵn, phải ALTER tay (chạy 1 lần, lần sau đã nullable thì bỏ qua).
+        $cart_customer_nullable = $wpdb->get_var($wpdb->prepare(
+            "SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'customer_id'",
+            $wpdb->prefix . 'bds_cart_items'
+        ));
+        if ($cart_customer_nullable === 'NO') {
+            $wpdb->query("ALTER TABLE {$wpdb->prefix}bds_cart_items MODIFY customer_id BIGINT UNSIGNED DEFAULT NULL");
+        }
 
         // Documents (Kho tài liệu theo dự án)
         dbDelta("CREATE TABLE {$wpdb->prefix}bds_documents (
@@ -304,9 +318,42 @@ class BDS_Database {
         dbDelta("CREATE TABLE {$wpdb->prefix}bds_projects (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             name VARCHAR(255) NOT NULL,
+            web_description TEXT DEFAULT NULL,
+            images LONGTEXT DEFAULT NULL,
+            video_url VARCHAR(255) DEFAULT NULL,
+            is_published TINYINT UNSIGNED DEFAULT 0,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             UNIQUE KEY uniq_name (name)
+        ) $charset;");
+
+        // Yêu cầu nhận khách chung về làm khách riêng — sale gửi, admin duyệt/từ chối.
+        dbDelta("CREATE TABLE {$wpdb->prefix}bds_customer_claims (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            customer_id BIGINT UNSIGNED NOT NULL,
+            requested_by BIGINT UNSIGNED NOT NULL,
+            note TEXT DEFAULT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'pending',
+            decided_by BIGINT UNSIGNED DEFAULT NULL,
+            decided_at DATETIME DEFAULT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_customer_status (customer_id, status),
+            KEY idx_status (status)
+        ) $charset;");
+
+        // Lịch sử biến động giá (giá bán / giá thuê) — mỗi lần giá đổi ghi 1 dòng cũ → mới, để bảng Kho sản phẩm
+        // hiện được giá cũ + tăng/giảm bao nhiêu, và chi tiết căn có cả dòng thời gian giá.
+        dbDelta("CREATE TABLE {$wpdb->prefix}bds_price_history (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            property_id BIGINT UNSIGNED NOT NULL,
+            field VARCHAR(20) NOT NULL,
+            old_value DECIMAL(20,2) DEFAULT NULL,
+            new_value DECIMAL(20,2) DEFAULT NULL,
+            changed_by BIGINT UNSIGNED DEFAULT NULL,
+            changed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_property_field (property_id, field)
         ) $charset;");
 
         // Roads (Danh sách tên đường) — kho dữ liệu cố định, thay cho ô nhập tự do trước đây
@@ -419,6 +466,33 @@ class BDS_Database {
 
     // "Phân loại" thu gọn chỉ còn Thường/Độc quyền: gộp cột `is_exclusive` (checkbox riêng) vào `tag`,
     // và các dòng cũ mang tag "hot"/"priority" (đã bỏ khỏi lựa chọn) chuyển về "normal".
+    // Nạp lại lịch sử giá từ Nhật ký hoạt động (các lần sửa giá trước khi có bảng bds_price_history).
+    // Chỉ chạy khi bảng lịch sử còn trống, nên chạy lại nhiều lần (mỗi lần nâng cấp) không tạo trùng.
+    public static function migrate_price_history_backfill(): void {
+        global $wpdb;
+        $h = $wpdb->prefix . 'bds_price_history';
+        if ((int) $wpdb->get_var("SELECT COUNT(*) FROM {$h}") > 0) return;
+        $logs = $wpdb->get_results(
+            "SELECT object_id, user_id, metadata, created_at FROM {$wpdb->prefix}bds_activity_logs
+             WHERE action = 'update_property' AND (metadata LIKE '%\"price\"%' OR metadata LIKE '%price_rent%')
+             ORDER BY id ASC"
+        );
+        foreach ($logs as $log) {
+            $changes = json_decode((string) $log->metadata, true)['changes'] ?? [];
+            foreach (['price', 'price_rent'] as $field) {
+                if (!isset($changes[$field])) continue;
+                $old = (float) ($changes[$field]['old'] ?? 0);
+                $new = (float) ($changes[$field]['new'] ?? 0);
+                if ($old === $new) continue;
+                $wpdb->insert($h, [
+                    'property_id' => (int) $log->object_id, 'field' => $field,
+                    'old_value' => $old, 'new_value' => $new,
+                    'changed_by' => (int) $log->user_id ?: null, 'changed_at' => $log->created_at,
+                ]);
+            }
+        }
+    }
+
     public static function migrate_tag_exclusive(): void {
         global $wpdb;
         $table = $wpdb->prefix . 'bds_properties';
@@ -467,7 +541,7 @@ class BDS_Database {
             'bds_appointments', 'bds_deposits', 'bds_transactions',
             'bds_sale_requests', 'bds_activity_logs', 'bds_notifications',
             'bds_property_owners', 'bds_cart_items', 'bds_documents', 'bds_care_logs', 'bds_projects',
-            'bds_roads', 'bds_zones',
+            'bds_roads', 'bds_zones', 'bds_price_history', 'bds_customer_claims',
         ];
         foreach ($tables as $table) {
             $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}{$table}");

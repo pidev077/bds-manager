@@ -137,7 +137,7 @@ class BDS_API_Needs extends BDS_API_Base {
         $id = (int) $request['id'];
         $existing = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_needs WHERE id = %d", $id));
         if (!$existing) return $this->not_found();
-        if (!$this->can_access_record($existing)) return $this->forbidden();
+        if (!$this->can_edit_record($existing)) return $this->forbidden();
 
         $data = [];
         $str_fields = ['code', 'title', 'type', 'tier', 'project_preference', 'bedrooms', 'activity_status', 'buy_status', 'processing_status', 'classification', 'label_tag', 'need_type', 'finance_type'];

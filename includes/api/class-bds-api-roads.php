@@ -16,7 +16,7 @@ class BDS_API_Roads extends BDS_API_Base {
     }
 
     public function write_permission(): bool {
-        return $this->auth_check() && BDS_Roles::is_manager();
+        return $this->auth_check() && BDS_Roles::is_admin(); // thêm/sửa/xoá dữ liệu cấu hình: chỉ admin (quản lý chỉ xem)
     }
 
     public function get_items(): WP_REST_Response {

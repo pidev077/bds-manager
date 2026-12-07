@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Plus, Search, SlidersHorizontal, Phone, Sparkles } from 'lucide-react'
 import { needsApi, customersApi } from '@/lib/api'
-import { useAuthStore } from '@/store/authStore'
+import { useAuthStore, canEditRecord, VIEW_ONLY_MESSAGE } from '@/store/authStore'
 import { formatCurrency, formatArea } from '@/lib/utils'
 import type { Need, Property } from '@/types'
 import { NEED_BUY_STATUS_LABELS, NEED_BUY_STATUS_COLORS, LEAD_CLASSIFICATION_LABELS, LEAD_CLASSIFICATION_COLORS, NEED_FINANCE_TYPE_LABELS } from '@/types'
@@ -46,6 +46,8 @@ export default function Needs() {
   const [deleteId, setDeleteId] = useState<number | null>(null)
   const [matchingNeed, setMatchingNeed] = useState<Need | null>(null)
   const isAdmin = !!useAuthStore(s => s.user)?.is_admin
+  const currentUser = useAuthStore(s => s.user)
+  const canEditRow = (row: Need) => canEditRecord(currentUser, row)
   const qc = useQueryClient()
   const location = useLocation()
   const navigate = useNavigate()
@@ -86,6 +88,7 @@ export default function Needs() {
   })
 
   const handleEdit = (n: Need) => {
+    if (!canEditRow(n)) { toast.error(VIEW_ONLY_MESSAGE); return }
     setEditing(n)
     reset({ title: n.title, customer_id: n.customer_id, type: n.type, tier: n.tier, project_preference: n.project_preference, budget_min: n.budget_min, budget_max: n.budget_max, bedrooms: n.bedrooms, activity_status: n.activity_status, processing_status: n.processing_status, buy_status: n.buy_status, classification: n.classification, label_tag: n.label_tag, need_type: n.need_type, finance_type: n.finance_type, score: n.score })
     setOpenForm(true)
@@ -188,7 +191,7 @@ export default function Needs() {
                   <td className="table-cell text-gray-500">{n.finance_type ? (NEED_FINANCE_TYPE_LABELS[n.finance_type] ?? n.finance_type) : '-'}</td>
                   <td className="table-cell">
                     <div className="flex gap-2">
-                      <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(n)}>Sửa</button>
+                      {canEditRow(n) && <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(n)}>Sửa</button>}
                       <button className="text-xs text-gray-500 hover:underline flex items-center gap-1" onClick={() => setMatchingNeed(n)}>
                         <Sparkles size={12} /> Căn phù hợp
                       </button>

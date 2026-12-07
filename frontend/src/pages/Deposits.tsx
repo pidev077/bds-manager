@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, SlidersHorizontal } from 'lucide-react'
 import { depositsApi, customersApi } from '@/lib/api'
-import { useAuthStore } from '@/store/authStore'
+import { useAuthStore, canEditRecord, VIEW_ONLY_MESSAGE } from '@/store/authStore'
 import { formatCurrency, formatDate } from '@/lib/utils'
 import type { Deposit } from '@/types'
 import { DEPOSIT_BOOKING_STATUS_LABELS, DEPOSIT_BOOKING_STATUS_COLORS } from '@/types'
@@ -30,6 +30,8 @@ export default function Deposits() {
   const [editing, setEditing] = useState<Deposit | null>(null)
   const [deleteId, setDeleteId] = useState<number | null>(null)
   const isAdmin = !!useAuthStore(s => s.user)?.is_admin
+  const currentUser = useAuthStore(s => s.user)
+  const canEditRow = (row: Deposit) => canEditRecord(currentUser, row)
   const qc = useQueryClient()
 
   const { data, isLoading } = useQuery({
@@ -66,6 +68,7 @@ export default function Deposits() {
   })
 
   const handleEdit = (d: Deposit) => {
+    if (!canEditRow(d)) { toast.error(VIEW_ONLY_MESSAGE); return }
     setEditing(d)
     reset({ name: d.name, customer_id: d.customer_id, campaign: d.campaign, project: d.project, zone: d.zone, activity_status: d.activity_status, booking_status: d.booking_status, booking_count: d.booking_count, total_amount: d.total_amount, property_type: d.property_type, specific_request: d.specific_request, notes: d.notes })
     setOpenForm(true)
@@ -127,7 +130,7 @@ export default function Deposits() {
                   <td className="table-cell text-gray-500">{d.support_person_name || '--'}</td>
                   <td className="table-cell">
                     <div className="flex gap-2">
-                      <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(d)}>Sửa</button>
+                      {canEditRow(d) && <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(d)}>Sửa</button>}
                       {isAdmin && <button className="text-xs text-red-500 hover:underline" onClick={() => setDeleteId(d.id)}>Xóa</button>}
                     </div>
                   </td>

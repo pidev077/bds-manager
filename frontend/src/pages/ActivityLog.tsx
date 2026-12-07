@@ -1,9 +1,9 @@
 import { Fragment, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronUp, TrendingUp, TrendingDown } from 'lucide-react'
 import { activityApi, usersApi } from '@/lib/api'
-import { formatDate, formatTime, getAvatarColor, getInitials } from '@/lib/utils'
-import { fieldLabel, formatDiffValue } from '@/lib/activityLabels'
+import { formatDate, formatTime, getAvatarColor, getInitials, formatPctChange } from '@/lib/utils'
+import { fieldLabel, formatDiffValue, diffTrend } from '@/lib/activityLabels'
 import type { ActivityLog as ActivityLogType } from '@/types'
 import LoadingState from '@/components/ui/LoadingState'
 import EmptyState from '@/components/ui/EmptyState'
@@ -165,7 +165,11 @@ export default function ActivityLog() {
                               <tr key={field}>
                                 <td className="py-0.5 pr-4 text-gray-500 capitalize">{fieldLabel(field)}</td>
                                 <td className="py-0.5 pr-4 text-red-500 line-through decoration-red-300">{formatDiffValue(field, oldVal, log.object_type)}</td>
-                                <td className="py-0.5 text-green-600 font-medium">{formatDiffValue(field, newVal, log.object_type)}</td>
+                                <td className="py-0.5 text-green-600 font-medium">{formatDiffValue(field, newVal, log.object_type)}{(() => { const t = diffTrend(field, oldVal, newVal); return t && (
+                                  <span className={`ml-1.5 inline-flex items-center gap-0.5 font-semibold ${t.up ? 'text-green-600' : 'text-red-600'}`}>
+                                    {t.up ? <TrendingUp size={11} /> : <TrendingDown size={11} />}{formatPctChange(t.pct)}
+                                  </span>
+                                ) })()}</td>
                               </tr>
                             ))}
                           </tbody>

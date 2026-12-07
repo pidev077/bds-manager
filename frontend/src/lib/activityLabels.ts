@@ -4,6 +4,7 @@ import {
   CUSTOMER_FINANCE_ALL_LABELS, LEAD_CLASSIFICATION_LABELS, NEED_BUY_STATUS_LABELS, NEED_FINANCE_TYPE_LABELS,
   APPOINTMENT_TYPE_LABELS, APPOINTMENT_STATUS_LABELS, DEPOSIT_BOOKING_STATUS_LABELS, TRANSACTION_STATUS_LABELS,
 } from '@/types'
+import { formatMoneyPrecise } from '@/lib/utils'
 
 // Nhãn tiếng Việt cho các field hay đổi nhất trên nhiều module (dùng chung cho Nhật ký hoạt động và
 // lịch sử cập nhật hiện ngay trong modal chi tiết từng bản ghi) — field lạ không có trong danh sách
@@ -54,8 +55,32 @@ const SCOPED_VALUE_LABELS: Record<string, Record<string, Record<string, string>>
 // objectType optional vì Nhật ký hoạt động (nhiều loại đối tượng trộn chung) mới cần truyền vào để
 // tránh tra nhầm bảng nhãn — modal chi tiết của riêng 1 module (VD Kho sản phẩm) có thể bỏ qua vì
 // field ở đó vốn đã không lẫn với module khác trong phần lớn trường hợp.
+// Các field là số tiền / diện tích — hiện dạng "3.16 tỷ", "81.23 triệu/m²", "90.8 m²" thay vì số thô
+// "3160000000" / "81000000.00" như trong DB.
+const MONEY_SUFFIX: Record<string, string> = {
+  price: '', price_rent: '/tháng', price_per_sqm: '/m²', value: '', total_amount: '', selling_price: '',
+}
+const AREA_FIELDS = ['area_gross', 'area_net']
+
+// Tăng/giảm bao nhiêu % giữa giá cũ và mới (chỉ với field tiền, và chỉ khi cả 2 giá đều có).
+export const diffTrend = (field: string, oldVal: unknown, newVal: unknown): { up: boolean; pct: number } | null => {
+  if (!(field in MONEY_SUFFIX)) return null
+  const o = Number(oldVal) || 0
+  const n = Number(newVal) || 0
+  if (!o || !n || o === n) return null
+  return { up: n > o, pct: ((n - o) / o) * 100 }
+}
+
 export const formatDiffValue = (field: string, value: unknown, objectType?: string): string => {
   if (value === null || value === undefined || value === '') return '(trống)'
+  if (field in MONEY_SUFFIX) {
+    const v = Number(value) || 0
+    return v ? formatMoneyPrecise(v) + MONEY_SUFFIX[field] : '(trống)'
+  }
+  if (AREA_FIELDS.includes(field)) {
+    const v = Number(value) || 0
+    return v ? `${v} m²` : '(trống)'
+  }
   const key = String(value)
   const scoped = objectType ? SCOPED_VALUE_LABELS[objectType]?.[field] : undefined
   const map = scoped ?? VALUE_LABELS[field]

@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, Trash2 } from 'lucide-react'
-import { cartApi, customersApi, propertiesApi } from '@/lib/api'
+import { cartApi, propertiesApi } from '@/lib/api'
 import { formatCurrency, formatArea } from '@/lib/utils'
-import type { CartItem, Customer, Property } from '@/types'
+import type { CartItem, Property } from '@/types'
 import { getPropertyStatusLabel } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
 import LoadingState from '@/components/ui/LoadingState'
@@ -12,25 +12,18 @@ import toast from 'react-hot-toast'
 
 // Giỏ hàng bán và giỏ hàng cho thuê là 2 trang riêng biệt (CartSale.tsx / CartRent.tsx) vì do 2 mảng
 // sale khác nhau phụ trách — component này chỉ chứa phần logic/giao diện dùng chung, tham số hoá theo
-// listingType để mỗi trang chỉ thấy đúng khách/căn thuộc phân khúc của mình.
+// listingType để mỗi trang chỉ thấy đúng căn thuộc phân khúc của mình.
+// Đây là giỏ hàng CÁ NHÂN của tài khoản đang đăng nhập (mỗi sale 1 giỏ riêng), không gắn khách hàng.
 export default function CartBoard({ listingType, title }: { listingType: 'sale' | 'rent'; title: string }) {
-  const [customerId, setCustomerId] = useState<number>(0)
   const [openAdd, setOpenAdd] = useState(false)
   const [propertySearch, setPropertySearch] = useState('')
   const qc = useQueryClient()
 
-  const { data: customersData } = useQuery({
-    queryKey: ['customers-select'],
-    queryFn: () => customersApi.list({ per_page: 200 }),
-  })
-  const customers: Customer[] = customersData?.data ?? []
-
-  const cartQueryKey = ['cart', listingType, customerId]
+  const cartQueryKey = ['cart', listingType]
 
   const { data: cartData, isLoading } = useQuery({
     queryKey: cartQueryKey,
-    queryFn: () => cartApi.list(customerId, listingType),
-    enabled: !!customerId,
+    queryFn: () => cartApi.list(listingType),
   })
   const items: CartItem[] = cartData?.data ?? []
 
@@ -42,10 +35,10 @@ export default function CartBoard({ listingType, title }: { listingType: 'sale' 
   const searchResults: Property[] = propertiesData?.data ?? []
 
   const addMutation = useMutation({
-    mutationFn: (propertyId: number) => cartApi.add({ customer_id: customerId, property_id: propertyId }),
+    mutationFn: (propertyId: number) => cartApi.add({ property_id: propertyId }),
     onSuccess: () => {
       toast.success('Đã thêm vào giỏ hàng')
-      qc.invalidateQueries({ queryKey: cartQueryKey })
+      qc.invalidateQueries({ queryKey: ['cart'] })
     },
     onError: () => toast.error('Có lỗi xảy ra!'),
   })
@@ -54,7 +47,7 @@ export default function CartBoard({ listingType, title }: { listingType: 'sale' 
     mutationFn: (id: number) => cartApi.remove(id),
     onSuccess: () => {
       toast.success('Đã xóa khỏi giỏ hàng')
-      qc.invalidateQueries({ queryKey: cartQueryKey })
+      qc.invalidateQueries({ queryKey: ['cart'] })
     },
     onError: () => toast.error('Không thể xóa!'),
   })
@@ -66,23 +59,13 @@ export default function CartBoard({ listingType, title }: { listingType: 'sale' 
     <div>
       <div className="page-header">
         <h1 className="page-title">{title}</h1>
-        {!!customerId && (
-          <button className="btn-primary" onClick={() => { setPropertySearch(''); setOpenAdd(true) }}>
-            <Plus size={16} /> Thêm căn vào giỏ
-          </button>
-        )}
+        <button className="btn-primary" onClick={() => { setPropertySearch(''); setOpenAdd(true) }}>
+          <Plus size={16} /> Thêm căn vào giỏ
+        </button>
       </div>
 
-      <div className="flex items-center gap-3 mb-4">
-        <select className="input w-64" value={customerId} onChange={e => setCustomerId(Number(e.target.value))}>
-          <option value={0}>-- Chọn khách hàng --</option>
-          {customers.map(c => <option key={c.id} value={c.id}>{c.full_name} {c.phone ? `- ${c.phone}` : ''}</option>)}
-        </select>
-      </div>
+      <p className="text-sm text-gray-500 mb-4">Giỏ hàng cá nhân của bạn — bấm icon giỏ hàng ở Kho sản phẩm để thêm căn vào đây.</p>
 
-      {!customerId ? (
-        <div className="bds-card"><EmptyState message="Chọn khách hàng để xem giỏ hàng" /></div>
-      ) : (
         <div className="bds-card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -122,7 +105,6 @@ export default function CartBoard({ listingType, title }: { listingType: 'sale' 
             </table>
           </div>
         </div>
-      )}
 
       <Modal open={openAdd} onClose={() => setOpenAdd(false)} title="Thêm căn vào giỏ hàng" size="lg">
         <div className="relative mb-3">

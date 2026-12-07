@@ -128,7 +128,7 @@ class BDS_API_Users extends BDS_API_Base {
             'roles'        => array_values($user->roles),
             'role_label'   => BDS_Roles::get_role_label($user->ID),
             'avatar'       => get_avatar_url($user->ID, ['size' => 64]),
-            'registered'   => $user->user_registered,
+            'registered'   => get_date_from_gmt($user->user_registered), // WP lưu user_registered theo UTC → đổi về giờ site (VN) cho khớp các cột thời gian khác
             'is_admin'     => BDS_Roles::is_admin($user->ID),
             'is_manager'   => BDS_Roles::is_manager($user->ID),
             'segment'      => BDS_Roles::get_segment($user->ID),

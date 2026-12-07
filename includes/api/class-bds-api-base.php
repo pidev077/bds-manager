@@ -118,14 +118,59 @@ abstract class BDS_API_Base {
         return (int) ($row->assigned_to ?? 0) === $uid || (int) ($row->created_by ?? 0) === $uid;
     }
 
-    protected function can_access_customer(int $customer_id): bool {
+    // SỬA/CẬP NHẬT bản ghi: chỉ admin, hoặc chính người phụ trách/người tạo. Quản lý KHÔNG sửa được bản ghi
+    // của sale khác (chỉ xem — xem can_access_record) — quản lý sửa/cập nhật y như nhân viên.
+    protected function can_edit_record($row): bool {
+        $uid = get_current_user_id();
+        if (BDS_Roles::is_admin($uid)) return true;
+        return (int) ($row->assigned_to ?? 0) === $uid || (int) ($row->created_by ?? 0) === $uid;
+    }
+
+    // ── Khách hàng: KHÁCH CHUNG (scope = company, của công ty) / KHÁCH RIÊNG (scope = personal, của 1 sale) ──
+    // Khách chung: mọi nhân viên XEM + THÊM NHẬT KÝ CHĂM SÓC được, nhưng SỬA thông tin khách chỉ admin.
+    // Khách riêng: như cũ — người phụ trách/người tạo + admin sửa, quản lý xem.
+    protected function get_customer_row(int $customer_id) {
         global $wpdb;
-        $customer = $wpdb->get_row($wpdb->prepare(
-            "SELECT assigned_to, created_by FROM {$wpdb->prefix}bds_customers WHERE id = %d",
+        return $wpdb->get_row($wpdb->prepare(
+            "SELECT id, full_name, scope, assigned_to, created_by FROM {$wpdb->prefix}bds_customers WHERE id = %d",
             $customer_id
         ));
+    }
+
+    protected function is_company_customer($customer): bool {
+        return ($customer->scope ?? 'personal') === 'company';
+    }
+
+    // Sửa thông tin khách.
+    protected function can_edit_customer_row($customer): bool {
+        if ($this->is_company_customer($customer)) return BDS_Roles::is_admin();
+        return $this->can_edit_record($customer);
+    }
+
+    protected function can_edit_customer(int $customer_id): bool {
+        $customer = $this->get_customer_row($customer_id);
+        return $customer ? $this->can_edit_customer_row($customer) : false;
+    }
+
+    // Xem khách + nhật ký.
+    protected function can_access_customer(int $customer_id): bool {
+        $customer = $this->get_customer_row($customer_id);
         if (!$customer) return false;
-        return $this->can_access_record($customer);
+        return $this->is_company_customer($customer) || $this->can_access_record($customer);
+    }
+
+    // Thêm nhật ký chăm sóc: khách chung ai cũng được, khách riêng chỉ người phụ trách/admin.
+    protected function can_care_customer(int $customer_id): bool {
+        $customer = $this->get_customer_row($customer_id);
+        if (!$customer) return false;
+        return $this->is_company_customer($customer) || $this->can_edit_record($customer);
+    }
+
+    protected function notify_admins(string $type, string $title, string $message, string $object_type = '', int $object_id = 0): void {
+        $admins = get_users(['role__in' => ['administrator', BDS_Roles::ROLE_ADMIN], 'fields' => 'ID']);
+        foreach ($admins as $uid) {
+            if ((int) $uid !== get_current_user_id()) $this->send_notification((int) $uid, $type, $title, $message, $object_type, $object_id);
+        }
     }
 
     protected function not_found(): WP_Error {

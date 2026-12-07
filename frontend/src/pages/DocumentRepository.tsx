@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, FileText, Download, Trash2 } from 'lucide-react'
 import { documentsApi } from '@/lib/api'
-import { formatDate } from '@/lib/utils'
+import { formatDateTime } from '@/lib/utils'
 import { useAuthStore } from '@/store/authStore'
 import type { BdsDocument } from '@/types'
 import { DOCUMENT_CATEGORY_LABELS } from '@/types'
@@ -32,7 +32,7 @@ export default function DocumentRepository() {
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const qc = useQueryClient()
   const user = useAuthStore(s => s.user)
-  const canManage = !!user?.is_admin || !!user?.is_manager
+  const canManage = !!user?.is_admin // tải lên/xoá tài liệu: chỉ admin
 
   const params = { project_name: filterProject || undefined, category: filterCategory || undefined, search: search || undefined, per_page: 100 }
 
@@ -146,7 +146,7 @@ export default function DocumentRepository() {
                     <td className="table-cell text-gray-500">{DOCUMENT_CATEGORY_LABELS[d.category] || d.category}</td>
                     <td className="table-cell text-gray-500">{formatFileSize(d.file_size)}</td>
                     <td className="table-cell text-gray-500">{d.uploaded_by_name || '--'}</td>
-                    <td className="table-cell text-gray-400">{formatDate(d.created_at)}</td>
+                    <td className="table-cell text-gray-400 whitespace-nowrap">{formatDateTime(d.created_at)}</td>
                     <td className="table-cell">
                       <div className="flex gap-2">
                         <a href={d.file_url} target="_blank" rel="noreferrer" className="text-xs text-blue-500 hover:underline flex items-center gap-1">

@@ -39,7 +39,7 @@ class BDS_API_Care_Logs extends BDS_API_Base {
         $customer_id = (int) ($request->get_param('customer_id') ?? 0);
         $content = sanitize_textarea_field($request->get_param('content') ?? '');
         if (!$customer_id || $content === '') return $this->bad_request('Thiếu customer_id hoặc nội dung');
-        if (!$this->can_access_customer($customer_id)) return $this->forbidden();
+        if (!$this->can_care_customer($customer_id)) return $this->forbidden(); // khách chung: ai cũng ghi được; khách riêng: người phụ trách/admin
 
         $data = [
             'customer_id' => $customer_id,
@@ -63,9 +63,15 @@ class BDS_API_Care_Logs extends BDS_API_Base {
     public function delete_item(WP_REST_Request $request): WP_REST_Response|WP_Error {
         global $wpdb;
         $id = (int) $request['id'];
-        $existing = $wpdb->get_row($wpdb->prepare("SELECT id, customer_id FROM {$wpdb->prefix}bds_care_logs WHERE id = %d", $id));
+        $existing = $wpdb->get_row($wpdb->prepare("SELECT id, customer_id, created_by FROM {$wpdb->prefix}bds_care_logs WHERE id = %d", $id));
         if (!$existing) return $this->not_found();
-        if (!$this->can_access_customer((int) $existing->customer_id)) return $this->forbidden();
+        $customer = $this->get_customer_row((int) $existing->customer_id);
+        if (!$customer) return $this->not_found();
+        // Khách chung nhiều sale cùng ghi nhật ký → chỉ xoá được dòng của chính mình (admin xoá được hết).
+        $allowed = $this->is_company_customer($customer)
+            ? (BDS_Roles::is_admin() || (int) $existing->created_by === get_current_user_id())
+            : $this->can_edit_customer_row($customer);
+        if (!$allowed) return $this->forbidden();
         $wpdb->delete($wpdb->prefix . 'bds_care_logs', ['id' => $id], ['%d']);
         BDS_Activity_Logger::log_delete('care_log', $id);
         return new WP_REST_Response(['deleted' => true, 'id' => $id]);

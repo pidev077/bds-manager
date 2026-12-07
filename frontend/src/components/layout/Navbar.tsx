@@ -1,15 +1,23 @@
 import { useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { NavLink, useNavigate } from 'react-router-dom'
-import { Bell, ChevronDown, User, LogOut, BarChart2, Activity, Users, LayoutGrid, CalendarClock, Target, ReceiptText, UserCog, Building2, MapPin, Menu, X } from 'lucide-react'
+import { NavLink, useNavigate, useLocation } from 'react-router-dom'
+import { Bell, ChevronDown, User, LogOut, BarChart2, Activity, Users, LayoutGrid, CalendarClock, Target, ReceiptText, UserCog, Building2, MapPin, Menu, X, ShoppingCart, KeyRound, UserRound, UsersRound, Contact, HandHelping } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { notificationsApi } from '@/lib/api'
+import { notificationsApi, customersApi } from '@/lib/api'
 import { useAuthStore } from '@/store/authStore'
 import { useNotificationStore } from '@/store/notificationStore'
-import { formatRelativeTime } from '@/lib/utils'
+import { formatRelativeTime, formatDateTime } from '@/lib/utils'
 import type { Notification } from '@/types'
+import toast from 'react-hot-toast'
 
-type DropdownSubItem = { label: string; to: string; icon?: React.ElementType; adminOnly?: boolean }
+type DropdownSubItem = {
+  label: string; to: string; icon?: React.ElementType; adminOnly?: boolean
+  privOnly?: boolean                // admin + quản lý
+  segment?: 'sale' | 'rent'         // ẩn với sale chỉ làm mảng còn lại
+  hint?: string                     // dòng mô tả nhỏ dưới nhãn
+  badge?: 'claims'                  // số yêu cầu nhận khách chờ duyệt (admin)
+  dividerBefore?: boolean
+}
 
 type NavItem =
   | { label: string; to: string; dropdown?: never; adminOnly?: boolean; segment?: 'sale' | 'rent' }
@@ -20,9 +28,25 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', to: '/dashboard' },
   { label: 'Kho sản phẩm', to: '/properties' },
   { label: 'Quản lý công việc', to: '/tasks' },
-  { label: 'Giỏ hàng bán', to: '/cart-sale', segment: 'sale' },
-  { label: 'Giỏ hàng cho thuê', to: '/cart-rent', segment: 'rent' },
-  { label: 'CRM khách hàng', to: '/customers' },
+  // Giỏ hàng là giỏ CÁ NHÂN của từng sale — không liên quan khách chung/riêng.
+  {
+    label: 'Giỏ hàng của tôi',
+    dropdown: [
+      { label: 'Giỏ hàng bán', to: '/cart-sale', icon: ShoppingCart, segment: 'sale' },
+      { label: 'Giỏ hàng cho thuê', to: '/cart-rent', icon: KeyRound, segment: 'rent' },
+    ],
+  },
+  // Khách hàng tách rõ: khách chung công ty (ai cũng chăm sóc) / khách riêng của tôi.
+  {
+    label: 'Khách hàng',
+    dropdown: [
+      { label: 'Khách chung công ty', to: '/customers?scope=company', icon: Building2, hint: 'Ai cũng xem & ghi nhật ký chăm sóc' },
+      { label: 'Khách riêng của tôi', to: '/customers?scope=mine', icon: UserRound, hint: 'Khách do tôi phụ trách' },
+      { label: 'Khách riêng của mọi sale', to: '/customers?scope=personal', icon: UsersRound, privOnly: true },
+      { label: 'Tất cả khách hàng', to: '/customers', icon: Contact, dividerBefore: true },
+      { label: 'Duyệt yêu cầu nhận khách', to: '/customers?claims=1', icon: HandHelping, adminOnly: true, badge: 'claims' },
+    ],
+  },
   { label: 'Nhật ký chăm sóc', to: '/care-logs' },
   { label: 'Kho tài liệu', to: '/documents' },
   { label: 'Báo cáo Sale', to: '/kpi' },
@@ -51,17 +75,72 @@ export default function Navbar() {
   const [showUserMenu, setShowUserMenu] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const navigate = useNavigate()
+  const location = useLocation()
+  const { data: claimsData } = useQuery({
+    queryKey: ['customer-claims'],
+    queryFn: () => customersApi.claims('pending'),
+    enabled: !!user?.is_admin,
+    refetchInterval: 30_000,
+  })
+  const pendingClaims: number = (claimsData?.data ?? []).length
+  const subVisible = (sub: DropdownSubItem) =>
+    (!sub.adminOnly || !!user?.is_admin) &&
+    (!sub.privOnly || !!user?.is_admin || !!user?.is_manager) &&
+    (!sub.segment || !!user?.is_admin || !!user?.is_manager || !user?.segment || user.segment === 'both' || user.segment === sub.segment)
+  // Mục con đang mở: khớp cả đường dẫn lẫn tham số (?scope=...).
+  const subActive = (sub: DropdownSubItem) => {
+    const [p, q = ''] = sub.to.split('?')
+    if (p !== location.pathname) return false
+    const want = new URLSearchParams(q), cur = new URLSearchParams(location.search)
+    return (want.get('scope') ?? '') === (cur.get('scope') ?? '') && (want.get('claims') ?? '') === (cur.get('claims') ?? '')
+  }
+  const groupActive = (subs: DropdownSubItem[]) => subs.some(s => s.to.split('?')[0] === location.pathname)
+  const groupBadge = (subs: DropdownSubItem[]) => subs.some(s => s.badge === 'claims' && subVisible(s)) ? pendingClaims : 0
   const qc = useQueryClient()
 
-  // Fetch unread count every 30s
+  // Thông báo mới (VD sale khác vừa cập nhật/thêm căn) → bật popup ngay góc màn hình cho mọi người cùng
+  // biết, và làm mới danh sách Kho sản phẩm để căn vừa cập nhật nhảy lên đầu. Lần tải đầu tiên chỉ ghi
+  // nhận mốc (id thông báo mới nhất), không bật lại popup cho các thông báo cũ.
+  const lastSeenNotifId = useRef<number | null>(null)
+  const prevUnread = useRef<number | null>(null)
+  const openNotification = (n: Notification) => {
+    if (!n.is_read) markReadMutation.mutate(n.id)
+    setShowNotif(false)
+    if (n.object_type === 'property') navigate('/properties', { state: { openPropertyId: n.object_id } })
+    else if (n.object_type === 'need') navigate('/needs', { state: { openNeedId: n.object_id } })
+    else if (n.object_type === 'customer_claim') navigate('/customers', { state: { openClaims: true } })
+    else if (n.object_type === 'customer') navigate('/customers', { state: { openCustomerId: n.object_id } })
+  }
+  const popNewNotifications = async () => {
+    const res = await notificationsApi.list({ per_page: 10, unread: '1' })
+    const list: Notification[] = res.data ?? []
+    const maxId = list.reduce((m, n) => Math.max(m, n.id), 0)
+    if (lastSeenNotifId.current === null) { lastSeenNotifId.current = maxId; return }
+    const fresh = list.filter(n => n.id > (lastSeenNotifId.current ?? 0)).sort((a, b) => a.id - b.id)
+    if (!fresh.length) return
+    lastSeenNotifId.current = Math.max(lastSeenNotifId.current, maxId)
+    fresh.slice(-3).forEach(n => toast(t => (
+      <div className="cursor-pointer max-w-xs" onClick={() => { toast.dismiss(t.id); openNotification(n) }}>
+        <p className="text-sm font-semibold text-gray-800">{n.title}</p>
+        <p className="text-xs text-gray-600 mt-0.5">{n.message}</p>
+        <p className="text-[10px] text-brand mt-1">Bấm để xem</p>
+      </div>
+    ), { icon: '🔔', duration: 8000, position: 'top-right' }))
+    if (fresh.some(n => n.object_type === 'property')) qc.invalidateQueries({ queryKey: ['properties'] })
+    qc.invalidateQueries({ queryKey: ['notifications'] })
+  }
+
   useQuery({
     queryKey: ['notif-count'],
     queryFn: async () => {
       const res = await notificationsApi.unreadCount()
-      setUnreadCount(res.data.count)
-      return res.data.count
+      const count: number = res.data.count
+      if (prevUnread.current === null || count !== prevUnread.current) await popNewNotifications().catch(() => {})
+      prevUnread.current = count
+      setUnreadCount(count)
+      return count
     },
-    refetchInterval: 30_000,
+    refetchInterval: 15_000,
   })
 
   // Notifications list
@@ -114,26 +193,38 @@ export default function Navbar() {
           {/* Nav items (desktop) */}
           <div className="hidden lg:flex items-center gap-0.5 overflow-x-auto flex-1 scrollbar-none">
             {NAV_ITEMS.map(item => {
-              if (item.adminOnly && !user?.is_admin && !user?.is_manager) return null
+              if (item.adminOnly && !user?.is_admin) return null
               if (!item.dropdown && item.segment && !user?.is_admin && !user?.is_manager && user?.segment && user.segment !== 'both' && user.segment !== item.segment) return null
 
               if (item.dropdown) {
+                const visibleSub = item.dropdown.filter(subVisible)
+                if (visibleSub.length === 0) return null
+                if (visibleSub.length === 1 && !visibleSub[0].hint) {
+                  const only = visibleSub[0]
+                  return (
+                    <NavLink key={only.to} to={only.to} className={({ isActive }) => `px-3 py-2 text-sm rounded-md whitespace-nowrap transition-colors shrink-0 ${isActive ? 'text-brand font-semibold border-b-2 border-brand rounded-none pb-[calc(0.5rem-2px)]' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'}`}>
+                      {only.label}
+                    </NavLink>
+                  )
+                }
+                const gBadge = groupBadge(visibleSub)
                 return (
                   <div key={item.label} className="relative shrink-0" onClick={e => e.stopPropagation()}>
                     <button
-                      className="flex items-center gap-1 px-3 py-2 text-sm text-gray-600 hover:text-gray-900 hover:bg-gray-50 rounded-md whitespace-nowrap transition-colors"
+                      className={`relative flex items-center gap-1 px-3 py-2 text-sm whitespace-nowrap transition-colors ${groupActive(visibleSub) ? 'text-brand font-semibold border-b-2 border-brand pb-[calc(0.5rem-2px)]' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50 rounded-md'}`}
                       onClick={e => {
                         if (openDropdown === item.label) {
                           setOpenDropdown(null)
                           return
                         }
                         const rect = e.currentTarget.getBoundingClientRect()
-                        const left = Math.min(rect.left, window.innerWidth - 180 - 8)
+                        const left = Math.min(rect.left, window.innerWidth - 260 - 8)
                         setDropdownPos({ top: rect.bottom + 4, left })
                         setOpenDropdown(item.label)
                       }}
                     >
                       {item.label}
+                      {gBadge > 0 && <span className="bg-orange-500 text-white text-[10px] font-bold rounded-full px-1.5 leading-4">{gBadge}</span>}
                       <ChevronDown size={14} className={`transition-transform ${openDropdown === item.label ? 'rotate-180' : ''}`} />
                     </button>
                     {openDropdown === item.label && dropdownPos && createPortal(
@@ -142,17 +233,23 @@ export default function Navbar() {
                         style={{ top: dropdownPos.top, left: dropdownPos.left }}
                         onClick={e => e.stopPropagation()}
                       >
-                        {item.dropdown
-                          .filter(sub => !sub.adminOnly || user?.is_admin || user?.is_manager)
-                          .map(sub => (
-                          <button
-                            key={sub.to}
-                            className="flex items-center gap-2 w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
-                            onClick={() => { navigate(sub.to); setOpenDropdown(null) }}
-                          >
-                            {sub.icon && <sub.icon size={14} />}
-                            {sub.label}
-                          </button>
+                        {visibleSub.map(sub => (
+                          <div key={sub.to}>
+                            {sub.dividerBefore && <div className="my-1 border-t border-gray-100" />}
+                            <button
+                              className={`flex items-start gap-2 w-full text-left px-4 py-2 text-sm transition-colors ${subActive(sub) ? 'bg-brand/10 text-brand font-semibold' : 'text-gray-700 hover:bg-gray-50'}`}
+                              onClick={() => { navigate(sub.to); setOpenDropdown(null) }}
+                            >
+                              {sub.icon && <sub.icon size={14} className="mt-0.5 shrink-0" />}
+                              <span className="flex-1">
+                                <span className="flex items-center gap-2">
+                                  {sub.label}
+                                  {sub.badge === 'claims' && pendingClaims > 0 && <span className="bg-orange-500 text-white text-[10px] font-bold rounded-full px-1.5 leading-4">{pendingClaims}</span>}
+                                </span>
+                                {sub.hint && <span className="block text-xs text-gray-400 font-normal">{sub.hint}</span>}
+                              </span>
+                            </button>
+                          </div>
                         ))}
                       </div>,
                       document.body
@@ -211,19 +308,14 @@ export default function Navbar() {
                       <div
                         key={n.id}
                         className={`flex gap-3 px-4 py-3 hover:bg-gray-50 cursor-pointer transition-colors ${!n.is_read ? 'bg-blue-50/50' : ''}`}
-                        onClick={() => {
-                          if (!n.is_read) markReadMutation.mutate(n.id)
-                          setShowNotif(false)
-                          if (n.object_type === 'property') navigate('/properties', { state: { openPropertyId: n.object_id } })
-                          else if (n.object_type === 'need') navigate('/needs', { state: { openNeedId: n.object_id } })
-                        }}
+                        onClick={() => openNotification(n)}
                       >
                         <div className="w-2 h-2 rounded-full bg-brand mt-1.5 shrink-0 opacity-0 [&.unread]:opacity-100"
                              style={{ opacity: n.is_read ? 0 : 1 }} />
                         <div className="flex-1 min-w-0">
                           <p className="text-sm font-medium text-gray-800 leading-tight">{n.title}</p>
                           <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{n.message}</p>
-                          <p className="text-xs text-gray-400 mt-1">{formatRelativeTime(n.created_at)}</p>
+                          <p className="text-xs text-gray-400 mt-1">{formatDateTime(n.created_at)} · {formatRelativeTime(n.created_at)}</p>
                         </div>
                       </div>
                     ))}
@@ -295,27 +387,25 @@ export default function Navbar() {
             </div>
             <div className="flex-1 overflow-y-auto py-2">
               {NAV_ITEMS.map(item => {
-                if (item.adminOnly && !user?.is_admin && !user?.is_manager) return null
+                if (item.adminOnly && !user?.is_admin) return null
                 if (!item.dropdown && item.segment && !user?.is_admin && !user?.is_manager && user?.segment && user.segment !== 'both' && user.segment !== item.segment) return null
 
                 if (item.dropdown) {
-                  const visibleSub = item.dropdown.filter(sub => !sub.adminOnly || user?.is_admin || user?.is_manager)
+                  const visibleSub = item.dropdown.filter(subVisible)
                   if (visibleSub.length === 0) return null
                   return (
                     <div key={item.label}>
                       <p className="px-4 pt-3 pb-1 text-xs font-semibold text-gray-400 uppercase tracking-wide">{item.label}</p>
                       {visibleSub.map(sub => (
-                        <NavLink
+                        <button
                           key={sub.to}
-                          to={sub.to}
-                          onClick={() => setMobileMenuOpen(false)}
-                          className={({ isActive }) =>
-                            `flex items-center gap-2.5 px-4 py-2.5 text-sm ${isActive ? 'text-brand font-semibold bg-blue-50' : 'text-gray-600 hover:bg-gray-50'}`
-                          }
+                          onClick={() => { navigate(sub.to); setMobileMenuOpen(false) }}
+                          className={`flex items-center gap-2.5 w-full text-left px-4 py-2.5 text-sm ${subActive(sub) ? 'text-brand font-semibold bg-blue-50' : 'text-gray-600 hover:bg-gray-50'}`}
                         >
                           {sub.icon && <sub.icon size={16} />}
                           {sub.label}
-                        </NavLink>
+                          {sub.badge === 'claims' && pendingClaims > 0 && <span className="bg-orange-500 text-white text-[10px] font-bold rounded-full px-1.5 leading-4">{pendingClaims}</span>}
+                        </button>
                       ))}
                     </div>
                   )

@@ -17,7 +17,7 @@ class BDS_API_Documents extends BDS_API_Base {
     }
 
     public function manage_permission(): bool {
-        return $this->auth_check() && (BDS_Roles::is_admin() || BDS_Roles::is_manager());
+        return $this->auth_check() && BDS_Roles::is_admin(); // tải lên/xoá tài liệu: chỉ admin (quản lý, nhân viên chỉ xem)
     }
 
     public function get_items(WP_REST_Request $request): WP_REST_Response {

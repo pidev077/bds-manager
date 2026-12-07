@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, SlidersHorizontal } from 'lucide-react'
 import { transactionsApi, customersApi, propertiesApi } from '@/lib/api'
-import { useAuthStore } from '@/store/authStore'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { useAuthStore, canEditRecord, VIEW_ONLY_MESSAGE } from '@/store/authStore'
+import { formatCurrency, formatDateTime } from '@/lib/utils'
 import type { Transaction } from '@/types'
 import { TRANSACTION_STAGE_COLORS, TRANSACTION_STATUS_LABELS, TRANSACTION_STATUS_COLORS } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
@@ -36,6 +36,8 @@ export default function Transactions() {
   const [editing, setEditing] = useState<Transaction | null>(null)
   const [deleteId, setDeleteId] = useState<number | null>(null)
   const isAdmin = !!useAuthStore(s => s.user)?.is_admin
+  const currentUser = useAuthStore(s => s.user)
+  const canEditRow = (row: Transaction) => canEditRecord(currentUser, row)
   const qc = useQueryClient()
 
   const params: Record<string, unknown> = { page, per_page: 20, tier: tab, search: search || undefined }
@@ -73,6 +75,7 @@ export default function Transactions() {
   })
 
   const handleEdit = (t: Transaction) => {
+    if (!canEditRow(t)) { toast.error(VIEW_ONLY_MESSAGE); return }
     setEditing(t)
     reset({ name: t.name, customer_id: t.customer_id, property_id: t.property_id ?? 0, value: t.value, source_customer: t.source_customer, source_transaction: t.source_transaction, stage: t.stage, status: t.status, project: t.project, tier: t.tier, commission: t.commission, notes: t.notes })
     setOpenForm(true)
@@ -142,10 +145,10 @@ export default function Transactions() {
                   <td className="table-cell text-gray-500">{t.created_by_name || '--'}</td>
                   <td className="table-cell text-gray-500">{t.assigned_to_name || '--'}</td>
                   <td className="table-cell font-medium text-green-600">{t.commission ? formatCurrency(t.commission) : '--'}</td>
-                  <td className="table-cell text-gray-400">{formatDate(t.created_at)}</td>
+                  <td className="table-cell text-gray-400 whitespace-nowrap">{formatDateTime(t.created_at)}</td>
                   <td className="table-cell">
                     <div className="flex gap-2">
-                      <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(t)}>Sửa</button>
+                      {canEditRow(t) && <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(t)}>Sửa</button>}
                       {isAdmin && <button className="text-xs text-red-500 hover:underline" onClick={() => setDeleteId(t.id)}>Xóa</button>}
                     </div>
                   </td>

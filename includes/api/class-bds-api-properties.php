@@ -31,6 +31,12 @@ class BDS_API_Properties extends BDS_API_Base {
         register_rest_route($ns, '/properties/(?P<id>\d+)/similar', [
             ['methods' => 'GET', 'callback' => [$this, 'get_similar_items'], 'permission_callback' => [$this, 'permission_callback']],
         ]);
+        register_rest_route($ns, '/properties/(?P<id>\d+)/description-history', [
+            ['methods' => 'GET', 'callback' => [$this, 'get_description_history'], 'permission_callback' => [$this, 'permission_callback']],
+        ]);
+        register_rest_route($ns, '/properties/(?P<id>\d+)/price-history', [
+            ['methods' => 'GET', 'callback' => [$this, 'get_price_history'], 'permission_callback' => [$this, 'permission_callback']],
+        ]);
         register_rest_route($ns, '/properties/(?P<id>\d+)/same-owner', [
             ['methods' => 'GET', 'callback' => [$this, 'get_same_owner_items'], 'permission_callback' => [$this, 'permission_callback']],
         ]);
@@ -264,9 +270,67 @@ class BDS_API_Properties extends BDS_API_Base {
             if (!isset($by_property[(int) $o->property_id])) $by_property[(int) $o->property_id] = $o;
         }
 
+        // Chủ nhà đã được chuyển sang Kho khách hàng → kèm luôn thông tin khách hàng liên kết để form
+        // Kho sản phẩm hiện đúng các trường khách hàng hiện tại (nguồn dữ liệu gốc vẫn là bds_customers).
+        $customer_ids = array_values(array_unique(array_filter(array_map(fn($o) => (int) $o->customer_id, $by_property))));
+        $customers = [];
+        if ($customer_ids) {
+            $cph = implode(',', array_fill(0, count($customer_ids), '%d'));
+            foreach ($wpdb->get_results($wpdb->prepare(
+                "SELECT * FROM {$wpdb->prefix}bds_customers WHERE id IN ({$cph})",
+                ...$customer_ids
+            )) as $c) {
+                $customers[(int) $c->id] = $c;
+            }
+        }
+
+        // Lần đổi giá gần nhất của từng căn (giá bán + giá thuê) — để bảng hiện giá cũ và tăng/giảm.
+        $last_price = [];
+        foreach ($wpdb->get_results($wpdb->prepare(
+            "SELECT h.* FROM {$wpdb->prefix}bds_price_history h
+             INNER JOIN (SELECT MAX(id) AS mid FROM {$wpdb->prefix}bds_price_history WHERE property_id IN ({$placeholders}) GROUP BY property_id, field) x ON x.mid = h.id",
+            ...$ids
+        )) as $h) {
+            $last_price[(int) $h->property_id][$h->field] = $h;
+        }
+
+        // Lần sửa mô tả gần nhất của từng căn (ai sửa, lúc nào) — hiện ngay dưới ô Mô tả trên bảng.
+        $last_desc = [];
+        foreach ($wpdb->get_results($wpdb->prepare(
+            "SELECT l.object_id, l.user_id, l.created_at FROM {$wpdb->prefix}bds_activity_logs l
+             INNER JOIN (
+                SELECT MAX(id) AS mid FROM {$wpdb->prefix}bds_activity_logs
+                WHERE object_type = 'property' AND action = 'update_property' AND object_id IN ({$placeholders}) AND metadata LIKE %s
+                GROUP BY object_id
+             ) x ON x.mid = l.id",
+            ...array_merge($ids, ['%"description"%'])
+        )) as $d) {
+            $last_desc[(int) $d->object_id] = $d;
+        }
+
         foreach ($items as &$item) {
             $item = $this->cast_numeric_fields($item);
+            $d = $last_desc[(int) $item['id']] ?? null;
+            $du = $d ? get_userdata((int) $d->user_id) : null;
+            $item['description_changed_at']      = $d->created_at ?? null;
+            $item['description_changed_by_name'] = $du ? $du->display_name : '';
+            foreach (['price', 'price_rent'] as $pf) {
+                $h = $last_price[(int) $item['id']][$pf] ?? null;
+                $item[$pf . '_prev']       = $h ? (float) $h->old_value : null;
+                $item[$pf . '_changed_at'] = $h->changed_at ?? null;
+                $u = $h && $h->changed_by ? get_userdata((int) $h->changed_by) : null;
+                $item[$pf . '_changed_by_name'] = $u ? $u->display_name : '';
+            }
             $o = $by_property[(int) $item['id']] ?? null;
+            $c = $o && $o->customer_id ? ($customers[(int) $o->customer_id] ?? null) : null;
+            // Khách hàng đã chuyển cho sale khác phụ trách → không lộ chi tiết khách đó qua Kho sản phẩm.
+            if ($c && !$this->can_access_record($c)) $c = null;
+            $item['owner_customer_id']      = $c ? (int) $c->id : null;
+            $item['owner_customer_code']    = $c->code ?? '';
+            $item['owner_customer_name']    = $c->full_name ?? '';
+            foreach (self::CUSTOMER_SYNC_FIELDS as $f) {
+                $item['cust_' . $f] = $c->$f ?? '';
+            }
             $item['owner_id']               = $o ? (int) $o->id : null;
             $item['owner_name']             = $o->owner_name ?? '';
             $item['owner_phone']            = $o->owner_phone ?? '';
@@ -312,6 +376,7 @@ class BDS_API_Properties extends BDS_API_Base {
     // (mỗi property chỉ giữ 1 chủ nhà - lấy dòng đầu tiên nếu có nhiều).
     private function upsert_owner(int $property_id, WP_REST_Request $request): void {
         global $wpdb;
+        $this->customer_sync_result = null; // không để sót kết quả của request trước (controller dùng chung 1 instance)
 
         $owner_param_keys = ['owner_name', 'owner_phone', 'owner_phone_2', 'owner_email', 'contact_status', 'owner_selling_price', 'owner_commission_rate', 'owner_notes'];
         $has_owner_data = false;
@@ -342,6 +407,7 @@ class BDS_API_Properties extends BDS_API_Base {
 
         if ($existing) {
             $wpdb->update($wpdb->prefix . 'bds_property_owners', $data, ['id' => $existing->id]);
+            $owner_id = (int) $existing->id;
         } else {
             if (empty($data['owner_name'])) return; // bắt buộc có tên chủ nhà mới tạo dòng mới
             $data['property_id'] = $property_id;
@@ -349,7 +415,147 @@ class BDS_API_Properties extends BDS_API_Base {
             $data['created_by']  = get_current_user_id();
             $data['created_at']  = current_time('mysql');
             $wpdb->insert($wpdb->prefix . 'bds_property_owners', $data);
+            $owner_id = (int) $wpdb->insert_id;
         }
+
+        if ($owner_id && rest_sanitize_boolean($request->get_param('sync_to_customer') ?? false)) {
+            $this->sync_owner_to_customer($owner_id, $property_id, $request);
+        }
+    }
+
+    // Các cột của bds_customers mà form Kho sản phẩm cho nhập kèm (gửi lên với tiền tố "cust_").
+    private const CUSTOMER_SYNC_FIELDS = [
+        'demand_type', 'customer_type', 'finance_type', 'classification', 'source_detail',
+        'zone_preference', 'property_type_interest', 'area_interest', 'direction_interest',
+    ];
+
+    // Kết quả đồng bộ chủ nhà → khách hàng của request hiện tại, trả kèm response để UI báo cho sale.
+    private ?array $customer_sync_result = null;
+
+    // Chủ nhà là khách đầu tư (vừa bán vừa có thể mua tiếp) → đẩy luôn sang Kho khách hàng để khỏi nhập lại.
+    // Thứ tự ưu tiên: đã liên kết sẵn → cập nhật khách đó; chưa liên kết nhưng SĐT đã có trong kho → liên kết
+    // vào khách cũ (không tạo trùng); chưa có → tạo khách mới. Khách thuộc sale khác thì không đụng vào.
+    private function sync_owner_to_customer(int $owner_id, int $property_id, WP_REST_Request $request): void {
+        global $wpdb;
+        $ct = $wpdb->prefix . 'bds_customers';
+        $owner = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_property_owners WHERE id = %d", $owner_id));
+        if (!$owner || trim((string) $owner->owner_name) === '') return;
+
+        $cust_fields = [];
+        foreach (self::CUSTOMER_SYNC_FIELDS as $f) {
+            if ($request->has_param('cust_' . $f)) $cust_fields[$f] = sanitize_text_field($request->get_param('cust_' . $f) ?? '');
+        }
+        $base = [
+            'full_name' => $owner->owner_name,
+            'phone'     => $owner->owner_phone,
+            'email'     => $owner->owner_email,
+        ];
+
+        $customer = $owner->customer_id
+            ? $wpdb->get_row($wpdb->prepare("SELECT * FROM {$ct} WHERE id = %d", $owner->customer_id))
+            : null;
+        $status = 'updated';
+
+        if (!$customer) {
+            $phones = array_values(array_filter([self::normalize_phone($owner->owner_phone), self::normalize_phone($owner->owner_phone_2)]));
+            if ($phones) {
+                $ph = implode(',', array_fill(0, count($phones), '%s'));
+                $customer = $wpdb->get_row($wpdb->prepare(
+                    "SELECT * FROM {$ct} WHERE REPLACE(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '.', ''), '-', ''), '+84', '0') IN ({$ph}) ORDER BY id ASC LIMIT 1",
+                    ...$phones
+                ));
+            }
+            $status = $customer ? 'linked' : 'created';
+        }
+
+        // Trùng với KHÁCH CHUNG mà người lưu không phải admin: chỉ liên kết chủ nhà vào khách chung đó,
+        // không sửa thông tin (khách chung chỉ admin sửa) — sale vẫn chăm sóc được vì khách chung ai cũng ghi nhật ký.
+        if ($customer && $this->is_company_customer($customer) && !BDS_Roles::is_admin()) {
+            if ((int) $owner->customer_id !== (int) $customer->id) {
+                $wpdb->update($wpdb->prefix . 'bds_property_owners', ['customer_id' => (int) $customer->id], ['id' => $owner_id]);
+            }
+            $this->customer_sync_result = [
+                'status'      => 'linked',
+                'customer_id' => (int) $customer->id,
+                'message'     => "SĐT chủ nhà trùng với khách chung của công ty ({$customer->full_name}) — đã liên kết, không sửa thông tin khách chung. Muốn nhận về làm khách riêng thì bấm \"Xin nhận\" bên CRM khách hàng.",
+            ];
+            return;
+        }
+
+        if ($customer && !$this->can_edit_record($customer)) {
+            $this->customer_sync_result = [
+                'status'  => 'conflict',
+                'message' => "SĐT chủ nhà đã có trong Kho khách hàng ({$customer->full_name}) do sale khác phụ trách — chưa chuyển được, vui lòng báo quản lý.",
+            ];
+            return;
+        }
+
+        $uid = get_current_user_id();
+        $now = current_time('mysql');
+
+        if ($customer) {
+            // Khách cũ (do liên kết qua SĐT): chỉ bổ sung ô còn trống, không ghi đè dữ liệu sale đã nhập bên kho khách hàng.
+            // Khách đã liên kết từ trước: form đang hiện đúng dữ liệu khách đó nên cập nhật theo form.
+            $data = [];
+            foreach (array_merge($base, $cust_fields) as $f => $v) {
+                if ($status === 'linked' && (string) ($customer->$f ?? '') !== '') continue;
+                if ((string) $v === '' && array_key_exists($f, $base)) continue; // không xoá tên/SĐT/email bên khách hàng chỉ vì ô chủ nhà để trống
+                if ((string) ($customer->$f ?? '') !== (string) $v) $data[$f] = $v;
+            }
+            if ($data) {
+                $data['updated_by'] = $uid;
+                $data['updated_at'] = $now;
+                $wpdb->update($ct, $data, ['id' => $customer->id]);
+                BDS_Activity_Logger::log_update('customer', (int) $customer->id, $customer->full_name);
+            }
+            $customer_id = (int) $customer->id;
+        } else {
+            $label = $wpdb->get_row($wpdb->prepare("SELECT code, title FROM {$wpdb->prefix}bds_properties WHERE id = %d", $property_id));
+            $note_lines = ['Chủ nhà căn ' . trim(($label->code ?? '') . ' - ' . ($label->title ?? ''), ' -')];
+            if ($owner->owner_phone_2) $note_lines[] = 'SĐT phụ: ' . $owner->owner_phone_2;
+            if ($owner->notes) $note_lines[] = $owner->notes;
+
+            $data = array_merge([
+                'demand_type'         => 'buy',
+                'deal_status'         => 'in_progress',
+                'connection_status'   => $owner->contact_status === 'contacted' ? 'connected' : 'not_connected',
+                'verification_status' => 'unverified',
+                'source_detail'       => 'Chủ nhà ký gửi',
+            ], array_filter($cust_fields, fn($v) => $v !== ''), $base, [
+                'code'        => null,
+                'notes'       => implode("\n", $note_lines),
+                'assigned_to' => $uid,
+                'created_by'  => $uid,
+                'updated_by'  => $uid,
+                'created_at'  => $now,
+                'updated_at'  => $now,
+            ]);
+            $wpdb->insert($ct, $data);
+            $customer_id = (int) $wpdb->insert_id;
+            if (!$customer_id) {
+                $this->customer_sync_result = ['status' => 'error', 'message' => 'Không tạo được khách hàng từ chủ nhà.'];
+                return;
+            }
+            BDS_Activity_Logger::log_create('customer', $customer_id, $owner->owner_name);
+        }
+
+        if ((int) $owner->customer_id !== $customer_id) {
+            $wpdb->update($wpdb->prefix . 'bds_property_owners', ['customer_id' => $customer_id], ['id' => $owner_id]);
+        }
+
+        $messages = [
+            'created' => 'Đã tạo khách hàng mới trong Kho khách hàng từ thông tin chủ nhà.',
+            'linked'  => 'SĐT chủ nhà đã có sẵn trong Kho khách hàng — đã liên kết vào khách đó (không tạo trùng).',
+            'updated' => 'Đã cập nhật thông tin khách hàng liên kết.',
+        ];
+        $this->customer_sync_result = ['status' => $status, 'customer_id' => $customer_id, 'message' => $messages[$status]];
+    }
+
+    // So khớp SĐT bỏ qua khoảng trắng/dấu chấm/gạch và đầu +84 (khớp biểu thức REPLACE trong SQL ở trên).
+    private static function normalize_phone(?string $phone): string {
+        $p = str_replace([' ', '.', '-'], '', (string) $phone);
+        if (str_starts_with($p, '+84')) $p = '0' . substr($p, 3);
+        return $p;
     }
 
     public function create_item(WP_REST_Request $request): WP_REST_Response|WP_Error {
@@ -434,6 +640,7 @@ class BDS_API_Properties extends BDS_API_Base {
         $this->notify_matching_needs($item, $title);
 
         $data = $this->attach_owner_info([$this->format_item($item)]);
+        if ($this->customer_sync_result) $data[0]['customer_sync'] = $this->customer_sync_result;
         return new WP_REST_Response($data[0], 201);
     }
 
@@ -599,16 +806,62 @@ class BDS_API_Properties extends BDS_API_Base {
 
         $wpdb->update($wpdb->prefix . 'bds_properties', $data, ['id' => $id]);
         BDS_Activity_Logger::log_update('property', $id, $existing->title, $changes);
+        $this->record_price_history($id, $changes);
 
         $this->upsert_owner($id, $request);
 
         $item = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_properties WHERE id = %d", $id));
 
-        $this->notify_all_users('updated_property', 'Nhà bán đã cập nhật', "Nhà bán \"{$item->title}\" vừa được cập nhật thông tin", 'property', $id);
+        // Báo cho mọi người (trừ người sửa) biết căn nào vừa đổi gì — ghi rõ người sửa + giá cũ → mới, để
+        // sale khác đọc thông báo là nắm được ngay, không phải mở căn ra dò.
+        // Bấm lưu mà không đổi gì (và không đụng thông tin chủ nhà) thì không báo, tránh thông báo rỗng.
+        if (!empty($changes) || $request->has_param('owner_name')) {
+            $this->notify_all_users('updated_property', 'Cập nhật sản phẩm', $this->build_update_message($item, $changes), 'property', $id);
+        }
         $this->notify_matching_needs($item, $item->title);
 
         $data = $this->attach_owner_info([$this->format_item($item)]);
+        if ($this->customer_sync_result) $data[0]['customer_sync'] = $this->customer_sync_result;
         return new WP_REST_Response($data[0]);
+    }
+
+    private function build_update_message(object $item, array $changes): string {
+        $user  = wp_get_current_user();
+        $who   = $user && $user->exists() ? $user->display_name : 'Ai đó';
+        $label = $item->unit_number ?: ($item->code ?: ('#' . $item->id));
+
+        $money = function ($v): string {
+            $v = (float) $v;
+            if ($v <= 0) return '(trống)';
+            if ($v >= 1e9) return rtrim(rtrim(number_format($v / 1e9, 4, ',', ''), '0'), ',') . ' tỷ';
+            if ($v >= 1e6) return rtrim(rtrim(number_format($v / 1e6, 1, ',', ''), '0'), ',') . ' triệu';
+            return number_format($v, 0, ',', '.') . ' đ';
+        };
+        $status_labels = ['available' => 'Đang bán/cho thuê', 'cancelled' => 'Ngưng bán/cho thuê', 'sold' => 'Đã bán/cho thuê'];
+
+        $parts = [];
+        if (isset($changes['price']))      $parts[] = 'Giá bán ' . $money($changes['price']['old']) . ' → ' . $money($changes['price']['new']);
+        if (isset($changes['price_rent'])) $parts[] = 'Giá thuê ' . $money($changes['price_rent']['old']) . ' → ' . $money($changes['price_rent']['new']);
+        if (isset($changes['status'])) {
+            $parts[] = 'Trạng thái: ' . ($status_labels[$changes['status']['new']] ?? $changes['status']['new']);
+        }
+        if (isset($changes['description'])) $parts[] = 'Mô tả';
+        // Các trường hay sửa nhanh trên bảng — ghi luôn giá trị mới cho người nhận đọc là hiểu.
+        $value_labels = [
+            'standard' => ['raw' => 'Hoàn thiện phần thô', 'basic' => 'Hoàn thiện cơ bản', 'full' => 'Hoàn thiện full nội thất'],
+            'tag'      => ['normal' => 'Thường', 'exclusive' => 'Độc quyền'],
+        ];
+        $field_labels = ['block' => 'Tòa', 'zone' => 'Phân khu', 'road' => 'Đường', 'direction' => 'Hướng cửa', 'standard' => 'Nội thất', 'tag' => 'Phân loại'];
+        foreach ($field_labels as $f => $field_label) {
+            if (!isset($changes[$f])) continue;
+            $new = (string) $changes[$f]['new'];
+            $parts[] = $field_label . ': ' . ($new === '' ? '(trống)' : ($value_labels[$f][$new] ?? $new));
+        }
+        $others = count(array_diff(array_keys($changes), array_merge(['price', 'price_rent', 'price_per_sqm', 'status', 'description'], array_keys($field_labels))));
+        if ($others) $parts[] = $parts ? "+{$others} thông tin khác" : "{$others} thông tin";
+
+        $what = $parts ? ': ' . implode(' · ', $parts) : '';
+        return "{$who} cập nhật căn {$label}{$what}";
     }
 
     public function get_similar_items(WP_REST_Request $request): WP_REST_Response|WP_Error {
@@ -643,6 +896,68 @@ class BDS_API_Properties extends BDS_API_Base {
 
     // Danh sách riêng các căn khác cùng chủ nhà (khác với "sản phẩm tương tự" — 1 chủ nhà có thể rao
     // nhiều căn không cùng dự án/loại hình, nên tách thành cột riêng thay vì gộp chung tiêu chí gợi ý).
+    // Giá bán/giá thuê đổi → ghi 1 dòng lịch sử (cũ → mới, ai đổi, lúc nào) vào bds_price_history.
+    private function record_price_history(int $property_id, array $changes): void {
+        global $wpdb;
+        foreach (['price', 'price_rent'] as $field) {
+            if (!isset($changes[$field])) continue;
+            $wpdb->insert($wpdb->prefix . 'bds_price_history', [
+                'property_id' => $property_id,
+                'field'       => $field,
+                'old_value'   => (float) $changes[$field]['old'],
+                'new_value'   => (float) $changes[$field]['new'],
+                'changed_by'  => get_current_user_id(),
+                'changed_at'  => current_time('mysql'),
+            ]);
+        }
+    }
+
+    // Các lần sửa mô tả (bản cũ → bản mới, ai sửa, lúc nào) — lấy từ Nhật ký hoạt động (log_update đã lưu
+    // sẵn old/new của từng field), mở cho mọi nhân viên xem, không chỉ admin như trang Nhật ký hoạt động.
+    public function get_description_history(WP_REST_Request $request): WP_REST_Response|WP_Error {
+        global $wpdb;
+        $id = (int) $request['id'];
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, user_id, metadata, created_at FROM {$wpdb->prefix}bds_activity_logs
+             WHERE object_type = 'property' AND object_id = %d AND action = 'update_property' AND metadata LIKE %s
+             ORDER BY id DESC LIMIT 50",
+            $id, '%"description"%'
+        ));
+        $data = [];
+        foreach ($rows as $r) {
+            $c = json_decode((string) $r->metadata, true)['changes']['description'] ?? null;
+            if (!$c) continue;
+            $u = get_userdata((int) $r->user_id);
+            $data[] = [
+                'id'         => (int) $r->id,
+                'old_value'  => (string) ($c['old'] ?? ''),
+                'new_value'  => (string) ($c['new'] ?? ''),
+                'user_name'  => $u ? $u->display_name : '',
+                'changed_at' => $r->created_at,
+            ];
+        }
+        return new WP_REST_Response($data);
+    }
+
+    public function get_price_history(WP_REST_Request $request): WP_REST_Response|WP_Error {
+        global $wpdb;
+        $id = (int) $request['id'];
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM {$wpdb->prefix}bds_price_history WHERE property_id = %d ORDER BY changed_at DESC, id DESC LIMIT 100",
+            $id
+        ));
+        $data = array_map(function ($r) {
+            $item = [
+                'id' => (int) $r->id, 'field' => $r->field,
+                'old_value' => (float) $r->old_value, 'new_value' => (float) $r->new_value,
+                'changed_by' => (int) $r->changed_by, 'changed_at' => $r->changed_at,
+            ];
+            $this->enrich_with_user($item, ['changed_by' => 'changed_by_name']);
+            return $item;
+        }, $rows);
+        return new WP_REST_Response($data);
+    }
+
     public function get_same_owner_items(WP_REST_Request $request): WP_REST_Response|WP_Error {
         global $wpdb;
         $id = (int) $request['id'];
@@ -746,6 +1061,7 @@ class BDS_API_Properties extends BDS_API_Base {
         if (!BDS_Roles::is_admin()) return $this->forbidden();
 
         $wpdb->delete($wpdb->prefix . 'bds_properties', ['id' => $id], ['%d']);
+        $wpdb->delete($wpdb->prefix . 'bds_price_history', ['property_id' => $id], ['%d']);
         BDS_Activity_Logger::log_delete('property', $id, $existing->title);
 
         return new WP_REST_Response(['deleted' => true, 'id' => $id]);

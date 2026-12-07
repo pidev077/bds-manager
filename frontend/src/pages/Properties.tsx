@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Plus, Search, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, Link2, ShoppingCart, ImagePlus, X, SlidersHorizontal, Crown } from 'lucide-react'
-import { propertiesApi, customersApi, cartApi, projectsApi, roadsApi, zonesApi, usersApi, activityApi, parseError, getMergeableProperty } from '@/lib/api'
+import { Plus, Search, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, Link2, ShoppingCart, ImagePlus, X, SlidersHorizontal, Crown, TrendingUp, TrendingDown, Pencil } from 'lucide-react'
+import { propertiesApi, cartApi, projectsApi, roadsApi, zonesApi, usersApi, activityApi, parseError, getMergeableProperty } from '@/lib/api'
 import { useAuthStore } from '@/store/authStore'
-import { formatArea, formatCurrency, formatDate, formatTime } from '@/lib/utils'
-import { fieldLabel, formatDiffValue } from '@/lib/activityLabels'
-import type { Property, Customer, Project, Road, Zone, User, ActivityLog } from '@/types'
-import { PROPERTY_STATUS_LABELS, PROPERTY_STATUS_COLORS, CONTACT_STATUS_LABELS, PROPERTY_TAG_LABELS, STANDARD_OPTIONS, LISTING_TYPE_LABELS, LEGAL_STATUS_LABELS, getPropertyStatusLabel, COMMISSION_TYPE_LABELS, formatCommission, PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS } from '@/types'
+import { formatArea, formatCurrency, formatDate, formatTime, formatMoneyPrecise, formatPctChange } from '@/lib/utils'
+import { fieldLabel, formatDiffValue, diffTrend } from '@/lib/activityLabels'
+import type { Property, Project, Road, Zone, User, ActivityLog, PriceHistoryItem, DescriptionHistoryItem } from '@/types'
+import { PROPERTY_STATUS_LABELS, PROPERTY_STATUS_COLORS, CONTACT_STATUS_LABELS, PROPERTY_TAG_LABELS, STANDARD_OPTIONS, LISTING_TYPE_LABELS, LEGAL_STATUS_LABELS, getPropertyStatusLabel, COMMISSION_TYPE_LABELS, formatCommission, PROPERTY_TYPE_OPTIONS, DIRECTION_OPTIONS, CUSTOMER_DEMAND_TYPE_LABELS, CUSTOMER_TYPE_LABELS, CUSTOMER_FINANCE_BUY_LABELS, CUSTOMER_FINANCE_RENT_LABELS, LEAD_CLASSIFICATION_LABELS, CUSTOMER_SOURCES } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
 import LoadingState from '@/components/ui/LoadingState'
 import Pagination from '@/components/ui/Pagination'
@@ -16,6 +16,9 @@ import Modal from '@/components/ui/Modal'
 import Drawer from '@/components/ui/Drawer'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import MaskedPhone from '@/components/ui/MaskedPhone'
+import { InlineMoney, InlineText, InlineInput, InlineSelect } from '@/components/ui/InlineEdit'
+import PriceTrend from '@/components/ui/PriceTrend'
+import TextDiff from '@/components/ui/TextDiff'
 import { useForm } from 'react-hook-form'
 import toast from 'react-hot-toast'
 
@@ -151,8 +154,19 @@ type FormData = {
   commission_sale_type: string; commission_sale_value: number; commission_rent_type: string; commission_rent_value: number
   owner_name: string; owner_phone: string; owner_phone_2: string; owner_email: string; contact_status: string
   owner_notes: string
+  // Chuyển chủ nhà sang Kho khách hàng (khách đầu tư vừa bán vừa là khách tiềm năng) — các ô cust_* là
+  // trường riêng của khách hàng, tên/SĐT/email lấy luôn từ ô chủ nhà ở trên.
+  sync_to_customer: boolean
+  cust_demand_type: string; cust_customer_type: string; cust_finance_type: string; cust_classification: string
+  cust_source_detail: string; cust_zone_preference: string; cust_property_type_interest: string
+  cust_area_interest: string; cust_direction_interest: string
   web_description: string; sale_contact: string; video_url: string
 }
+
+const CUSTOMER_SYNC_FIELDS = [
+  'cust_demand_type', 'cust_customer_type', 'cust_finance_type', 'cust_classification', 'cust_source_detail',
+  'cust_zone_preference', 'cust_property_type_interest', 'cust_area_interest', 'cust_direction_interest',
+] as const
 
 // "Ngang x dài" lưu trong DB dưới dạng 1 chuỗi (cột dimensions hiện có) nhưng form nhập 2 ô số riêng
 // theo đúng layout yêu cầu — ghép/tách chuỗi ngay tại đây, không cần đổi schema.
@@ -198,8 +212,6 @@ export default function Properties() {
   const [openForm, setOpenForm] = useState(false)
   const [editing, setEditing] = useState<Property | null>(null)
   const [deleteId, setDeleteId] = useState<number | null>(null)
-  const [cartTarget, setCartTarget] = useState<Property | null>(null)
-  const [cartCustomerId, setCartCustomerId] = useState<number>(0)
   const [viewing, setViewing] = useState<Property | null>(null)
   const [imageTarget, setImageTarget] = useState<Property | null>(null)
   const [imageTab, setImageTab] = useState<'property' | 'document'>('property')
@@ -271,17 +283,22 @@ export default function Properties() {
   })
   const staffUsers: User[] = usersData?.data ?? []
 
-  const { data: customersData } = useQuery({
-    queryKey: ['customers-select'],
-    queryFn: () => customersApi.list({ per_page: 200 }),
-    enabled: !!cartTarget,
+  // Giỏ hàng cá nhân của sale đang đăng nhập: bấm icon giỏ là thêm thẳng căn vào giỏ của mình (không chọn khách).
+  const { data: cartIdsData } = useQuery({
+    queryKey: ['cart', 'property-ids'],
+    queryFn: () => cartApi.propertyIds(),
   })
-  const customers: Customer[] = customersData?.data ?? []
+  const cartPropertyIds = new Set<number>(cartIdsData?.data ?? [])
 
   const addToCartMutation = useMutation({
-    mutationFn: () => cartApi.add({ customer_id: cartCustomerId, property_id: cartTarget!.id }),
-    onSuccess: () => { toast.success('Đã thêm vào giỏ hàng'); setCartTarget(null); setCartCustomerId(0) },
-    onError: () => toast.error('Có lỗi xảy ra!'),
+    mutationFn: (p: Property) => cartApi.add({ property_id: p.id }),
+    onSuccess: (res, p) => {
+      const goesTo = p.listing_type === 'rent' ? 'Giỏ hàng cho thuê' : p.listing_type === 'both' ? 'Giỏ hàng bán và Giỏ hàng cho thuê' : 'Giỏ hàng bán'
+      if (res.data?.already) toast(`Căn này đã có trong giỏ của bạn (${goesTo})`, { icon: 'ℹ️' })
+      else toast.success(`Đã thêm vào ${goesTo} của bạn`)
+      qc.invalidateQueries({ queryKey: ['cart'] })
+    },
+    onError: (err) => toast.error(parseError(err).message || 'Có lỗi xảy ra!'),
   })
 
   const uploadImageMutation = useMutation({
@@ -475,7 +492,10 @@ export default function Properties() {
   const propertyHistory: ActivityLog[] = propertyHistoryData?.data ?? []
   const propertyHistoryCount = parseInt(propertyHistoryData?.headers?.['x-wp-total'] ?? '0')
 
-  const { register, handleSubmit, reset, watch, formState: { errors } } = useForm<FormData>()
+  const { register, handleSubmit, reset, watch, setValue, formState: { errors } } = useForm<FormData>()
+  const syncToCustomer = watch('sync_to_customer')
+  const custDemandType = watch('cust_demand_type')
+  const custFinanceOptions = custDemandType === 'rent' ? CUSTOMER_FINANCE_RENT_LABELS : CUSTOMER_FINANCE_BUY_LABELS
   const formListingType = watch('listing_type')
   const formUnitNumber = watch('unit_number')
   const commissionSaleType = watch('commission_sale_type')
@@ -505,13 +525,21 @@ export default function Properties() {
     ...p, ...parseDimensions(p.dimensions), area_gross: p.area_gross, area_net: p.area_net, price: p.price, bedrooms: p.bedrooms, bathrooms: p.bathrooms,
     owner_name: p.owner_name, owner_phone: p.owner_phone, owner_phone_2: p.owner_phone_2, owner_email: p.owner_email, contact_status: p.contact_status,
     owner_notes: p.owner_notes,
+    // Đã liên kết khách hàng → mặc định tick sẵn để sửa chủ nhà là cập nhật luôn bên Kho khách hàng.
+    sync_to_customer: !!p.owner_customer_id,
+    cust_demand_type: p.cust_demand_type || 'buy',
+    cust_source_detail: p.owner_customer_id ? p.cust_source_detail : 'Chủ nhà ký gửi',
   })
 
   // "dim_width"/"dim_length" chỉ tồn tại trên form (UX tách Ngang/Dài) — ghép lại thành 1 chuỗi
   // "dimensions" đúng cột DB hiện có trước khi gửi API, không đổi schema.
   const buildSavePayload = (d: FormData) => {
     const { dim_width, dim_length, ...rest } = d
-    return { ...rest, dimensions: buildDimensions(dim_width, dim_length) }
+    const payload: Record<string, unknown> = { ...rest, dimensions: buildDimensions(dim_width, dim_length) }
+    // Không tick chuyển sang Kho khách hàng → không gửi các ô khách hàng, backend không đụng tới bds_customers.
+    if (!d.sync_to_customer) CUSTOMER_SYNC_FIELDS.forEach(k => { delete payload[k] })
+    payload.sync_to_customer = !!d.sync_to_customer
+    return payload
   }
 
   // `files` là FileList SỐNG gắn với DOM input — onChange bên dưới có reset e.target.value='' ngay sau
@@ -614,9 +642,16 @@ export default function Properties() {
       await uploadPendingImages(created.data.id)
       return created
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       toast.success(editing ? 'Cập nhật thành công!' : 'Thêm mới thành công!')
-      qc.invalidateQueries({ queryKey: ['properties'] })
+      if (res?.data?.id) bringToTop(res.data.id)
+      else qc.invalidateQueries({ queryKey: ['properties'] })
+      const sync = (res?.data as Property | undefined)?.customer_sync
+      if (sync) {
+        if (sync.status === 'conflict' || sync.status === 'error') toast.error(sync.message, { duration: 6000 })
+        else if (sync.status !== 'updated') toast.success(sync.message, { duration: 5000 })
+        qc.invalidateQueries({ queryKey: ['customers'] })
+      }
       setOpenForm(false); setEditing(null); reset(); setUnitNumberDupMsg(null); setUnitNumberMergeMsg(null)
       setPendingPropertyImages([]); setPendingDocumentImages([])
     },
@@ -649,6 +684,77 @@ export default function Properties() {
     },
   })
 
+  // Căn vừa cập nhật được đưa lên đầu danh sách (sắp theo "Cập nhật mới nhất") và nháy sáng vài giây
+  // để sale thấy ngay nó nằm đâu. Backend đồng thời gửi thông báo cho mọi người khác.
+  const [highlightId, setHighlightId] = useState<number | null>(null)
+  useEffect(() => {
+    if (!highlightId) return
+    const t = setTimeout(() => setHighlightId(null), 4000)
+    return () => clearTimeout(t)
+  }, [highlightId])
+  const bringToTop = (id: number) => {
+    setHighlightId(id)
+    if (sortBy === 'updated_at:desc') setPage(1)
+    qc.invalidateQueries({ queryKey: ['properties'] })
+    qc.invalidateQueries({ queryKey: ['price-history', id] })
+    qc.invalidateQueries({ queryKey: ['description-history', id] })
+    qc.invalidateQueries({ queryKey: ['property-history', id] })
+  }
+
+  // Sửa nhanh 1 trường ngay trên bảng (giá bán/giá thuê/mô tả) — không mở popup Sửa.
+  const saveInline = async (p: Property, patch: Record<string, unknown>) => {
+    try {
+      const res = await propertiesApi.update(p.id, patch)
+      const updated = res.data as Property
+      if (viewing?.id === p.id) setViewing(updated)
+      bringToTop(p.id)
+      toast.success(sortBy === 'updated_at:desc' ? 'Đã lưu — căn được đưa lên đầu danh sách' : 'Đã lưu')
+    } catch (err) {
+      toast.error(parseError(err).message || 'Không lưu được, vui lòng thử lại')
+      throw err
+    }
+  }
+  // Giá/m² trong dữ liệu = giá bán ÷ diện tích tim tường — sửa giá thì tính lại luôn cho khỏi lệch.
+  const savePriceInline = (p: Property, price: number) => saveInline(p, {
+    price,
+    ...(p.area_gross > 0 ? { price_per_sqm: price ? Math.round(price / p.area_gross) : 0 } : {}),
+  })
+
+  // Nhập giá cho loại hình căn chưa có (giá thuê cho căn chỉ Bán, hoặc giá bán cho căn chỉ Cho thuê) →
+  // căn thành "Bán và cho thuê". Hỏi lại trước vì việc này đưa căn sang cả giỏ/phân khúc bên kia.
+  const confirmSwitchToBoth = (p: Property, kind: 'giá thuê' | 'giá bán') =>
+    window.confirm(`Căn ${p.unit_number || p.code} đang chỉ ${p.listing_type === 'sale' ? 'Bán' : 'Cho thuê'}. Nhập ${kind} sẽ chuyển căn thành "Bán và cho thuê". Tiếp tục?`)
+  const saveSalePriceCell = async (p: Property, v: number) => {
+    if (p.listing_type === 'rent' && v > 0) {
+      if (!confirmSwitchToBoth(p, 'giá bán')) return
+      return saveInline(p, { listing_type: 'both', price: v, ...(p.area_gross > 0 ? { price_per_sqm: Math.round(v / p.area_gross) } : {}) })
+    }
+    return savePriceInline(p, v)
+  }
+  const saveRentPriceCell = async (p: Property, v: number) => {
+    if (p.listing_type === 'sale' && v > 0) {
+      if (!confirmSwitchToBoth(p, 'giá thuê')) return
+      return saveInline(p, { listing_type: 'both', price_rent: v })
+    }
+    return saveInline(p, { price_rent: v })
+  }
+
+  const { data: priceHistoryData } = useQuery({
+    queryKey: ['price-history', viewing?.id],
+    queryFn: () => propertiesApi.priceHistory(viewing!.id),
+    enabled: !!viewing,
+  })
+  const priceHistory: PriceHistoryItem[] = priceHistoryData?.data ?? []
+
+  const { data: descHistoryData } = useQuery({
+    queryKey: ['description-history', viewing?.id],
+    queryFn: () => propertiesApi.descriptionHistory(viewing!.id),
+    enabled: !!viewing,
+  })
+  const descHistory: DescriptionHistoryItem[] = descHistoryData?.data ?? []
+  const [showDescHistory, setShowDescHistory] = useState(false)
+  useEffect(() => { setShowDescHistory(false) }, [viewing?.id])
+
   const deleteMutation = useMutation({
     mutationFn: (id: number) => propertiesApi.delete(id),
     onSuccess: () => { toast.success('Đã xóa!'); qc.invalidateQueries({ queryKey: ['properties'] }); setDeleteId(null) },
@@ -662,7 +768,7 @@ export default function Properties() {
     setOpenForm(true)
   }
 
-  const handleAdd = () => { setEditing(null); reset({ fund_type: 'F0', status: 'available', listing_type: 'sale', commission_sale_type: 'percent', commission_rent_type: 'percent', bedrooms: 0, bathrooms: 0 }); setUnitNumberDupMsg(null); setUnitNumberMergeMsg(null); clearPendingImages(); setOpenForm(true) }
+  const handleAdd = () => { setEditing(null); reset({ fund_type: 'F0', status: 'available', listing_type: 'sale', commission_sale_type: 'percent', commission_rent_type: 'percent', bedrooms: 0, bathrooms: 0, sync_to_customer: false, cust_demand_type: 'buy', cust_source_detail: 'Chủ nhà ký gửi' }); setUnitNumberDupMsg(null); setUnitNumberMergeMsg(null); clearPendingImages(); setOpenForm(true) }
 
   const handleCloseForm = () => { setOpenForm(false); setEditing(null); clearPendingImages() }
 
@@ -891,7 +997,7 @@ export default function Properties() {
                 ) : properties.length === 0 ? (
                   <tr><td colSpan={18}><EmptyState /></td></tr>
                 ) : properties.map(p => (
-                  <tr key={p.id} className={`table-row cursor-pointer ${p.tag === 'exclusive' ? 'bg-red-50/60' : ''}`} onClick={() => setViewing(p)}>
+                  <tr key={p.id} className={`table-row cursor-pointer transition-colors duration-700 ${highlightId === p.id ? '!bg-yellow-100' : p.tag === 'exclusive' ? 'bg-red-50/60' : ''}`} onClick={() => setViewing(p)}>
                     <td className="table-cell-compact text-gray-500 max-w-[70px] truncate">{p.code || '-'}</td>
                     <td className="table-cell-compact max-w-[110px]">
                       {p.owner_name ? (
@@ -926,13 +1032,42 @@ export default function Properties() {
                       </div>
                     </td>
                     <td className="table-cell-compact">
-                      <p className="font-medium">{formatCurrency(p.price)}</p>
-                      {!!p.price_per_sqm && <p className="text-gray-500">{formatCurrency(p.price_per_sqm)}/m²</p>}
+                      <InlineMoney
+                        value={p.listing_type === 'rent' ? 0 : p.price}
+                        defaultUnit="ty"
+                        onSave={v => saveSalePriceCell(p, v)}
+                        display={p.listing_type === 'rent' ? <span className="text-gray-400">-</span> : <>
+                          <p className="font-medium">{formatMoneyPrecise(p.price)}</p>
+                          <PriceTrend current={p.price} prev={p.price_prev} changedAt={p.price_changed_at} changedBy={p.price_changed_by_name} />
+                          {!!p.price_per_sqm && <p className="text-gray-500">{formatCurrency(p.price_per_sqm)}/m²</p>}
+                        </>}
+                      />
                     </td>
-                    <td className="table-cell-compact">{p.price_rent ? `${formatCurrency(p.price_rent)}/tháng` : '-'}</td>
-                    <td className="table-cell-compact max-w-[60px] truncate">{p.block || '-'}</td>
-                    <td className="table-cell-compact max-w-[80px] truncate">{p.zone || '-'}</td>
-                    <td className="table-cell-compact text-gray-500 max-w-[80px] truncate">{p.road || '-'}</td>
+                    <td className="table-cell-compact">
+                      <InlineMoney
+                        value={p.listing_type === 'sale' ? 0 : p.price_rent}
+                        defaultUnit="trieu"
+                        onSave={v => saveRentPriceCell(p, v)}
+                        display={p.listing_type === 'sale' ? <span className="text-gray-400">-</span> : <>
+                          <p className="font-medium">{p.price_rent ? `${formatMoneyPrecise(p.price_rent)}/tháng` : '--'}</p>
+                          <PriceTrend current={p.price_rent} prev={p.price_rent_prev} changedAt={p.price_rent_changed_at} changedBy={p.price_rent_changed_by_name} suffix="/tháng" />
+                        </>}
+                      />
+                    </td>
+                    <td className="table-cell-compact">
+                      <InlineInput value={p.block} placeholder="VD: LD3" onSave={v => saveInline(p, { block: v })}
+                        display={<p className="max-w-[60px] truncate">{p.block || '-'}</p>} />
+                    </td>
+                    <td className="table-cell-compact">
+                      <InlineSelect value={p.zone} options={zoneOptions.map(z => ({ value: z, label: z }))} emptyLabel="-- Chưa chọn --"
+                        onSave={v => saveInline(p, { zone: v })}
+                        display={<p className="max-w-[80px] truncate">{p.zone || '-'}</p>} />
+                    </td>
+                    <td className="table-cell-compact text-gray-500">
+                      <InlineSelect value={p.road} options={roadOptions.map(r => ({ value: r, label: r }))} emptyLabel="-- Chưa chọn --"
+                        onSave={v => saveInline(p, { road: v })}
+                        display={<p className="max-w-[80px] truncate">{p.road || '-'}</p>} />
+                    </td>
                     <td className="table-cell-compact">
                       <Badge
                         label={getPropertyStatusLabel(p.status, p.listing_type)}
@@ -945,12 +1080,36 @@ export default function Properties() {
                       <p className="text-gray-500">{formatArea(p.area_gross)} / {formatArea(p.area_net)}</p>
                     </td>
                     <td className="table-cell-compact max-w-[70px] truncate">{p.property_type || '-'}</td>
-                    <td className="table-cell-compact text-gray-500 max-w-[80px] truncate">{STANDARD_OPTIONS.find(o => o.value === p.standard)?.label || p.standard || '-'}</td>
-                    <td className="table-cell-compact max-w-[60px] truncate">{p.direction || '-'}</td>
-                    <td className="table-cell-compact">
-                      {p.tag ? <Badge label={PROPERTY_TAG_LABELS[p.tag] ?? p.tag} color={p.tag === 'exclusive' ? 'red' as never : 'gray' as never} /> : '-'}
+                    <td className="table-cell-compact text-gray-500">
+                      <InlineSelect value={p.standard} options={STANDARD_OPTIONS} emptyLabel="-- Chưa chọn --"
+                        onSave={v => saveInline(p, { standard: v })}
+                        display={<p className="max-w-[80px] truncate">{STANDARD_OPTIONS.find(o => o.value === p.standard)?.label || p.standard || '-'}</p>} />
                     </td>
-                    <td className="table-cell-compact text-gray-500 max-w-[140px] truncate" title={p.description}>{p.description || '-'}</td>
+                    <td className="table-cell-compact">
+                      <InlineSelect value={p.direction} options={DIRECTIONS.map(d => ({ value: d, label: d }))} emptyLabel="-- Chưa chọn --"
+                        onSave={v => saveInline(p, { direction: v })}
+                        display={<p className="max-w-[60px] truncate">{p.direction || '-'}</p>} />
+                    </td>
+                    <td className="table-cell-compact">
+                      <InlineSelect value={p.tag} options={Object.entries(PROPERTY_TAG_LABELS).map(([value, label]) => ({ value, label }))}
+                        onSave={v => saveInline(p, { tag: v })}
+                        display={p.tag ? <Badge label={PROPERTY_TAG_LABELS[p.tag] ?? p.tag} color={p.tag === 'exclusive' ? 'red' as never : 'gray' as never} /> : <span>-</span>} />
+                    </td>
+                    <td className="table-cell-compact text-gray-500 max-w-[280px]">
+                      <InlineText
+                        value={p.description}
+                        placeholder="Mô tả chi tiết..."
+                        onSave={v => saveInline(p, { description: v })}
+                        display={<>
+                          <p className="max-w-[140px] truncate">{p.description || '-'}</p>
+                          {p.description_changed_at && (
+                            <p className="flex items-center gap-1 text-[10px] text-gray-400 whitespace-nowrap" title="Người sửa mô tả gần nhất — mở chi tiết căn để xem các bản cũ">
+                              <Pencil size={9} /> {p.description_changed_by_name || '--'} · {formatDate(p.description_changed_at)} {formatTime(p.description_changed_at)}
+                            </p>
+                          )}
+                        </>}
+                      />
+                    </td>
                     <td className="table-cell-compact text-gray-500">
                       <p>{formatDate(p.updated_at)}</p>
                       <p className="text-gray-400">{formatTime(p.updated_at)}</p>
@@ -959,8 +1118,13 @@ export default function Properties() {
                     <td className="table-cell-compact whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         <button className="text-blue-500 hover:underline" onClick={e => { e.stopPropagation(); handleEdit(p) }}>Sửa</button>
-                        <button className="text-gray-500 hover:text-gray-700" title="Thêm vào giỏ hàng" onClick={e => { e.stopPropagation(); setCartTarget(p) }}>
-                          <ShoppingCart size={13} />
+                        <button
+                          className={cartPropertyIds.has(p.id) ? 'text-brand' : 'text-gray-500 hover:text-gray-700'}
+                          title={cartPropertyIds.has(p.id) ? 'Đã có trong giỏ hàng của bạn' : 'Thêm vào giỏ hàng của bạn'}
+                          disabled={addToCartMutation.isPending}
+                          onClick={e => { e.stopPropagation(); addToCartMutation.mutate(p) }}
+                        >
+                          <ShoppingCart size={13} fill={cartPropertyIds.has(p.id) ? 'currentColor' : 'none'} />
                         </button>
                         {isAdmin && <button className="text-red-500 hover:underline" onClick={e => { e.stopPropagation(); setDeleteId(p.id) }}>Xóa</button>}
                       </div>
@@ -982,7 +1146,7 @@ export default function Properties() {
           ) : properties.map(p => (
             <div
               key={p.id}
-              className={`bds-card p-3 cursor-pointer ${p.tag === 'exclusive' ? 'bg-red-50/60' : ''}`}
+              className={`bds-card p-3 cursor-pointer transition-colors duration-700 ${highlightId === p.id ? '!bg-yellow-100' : p.tag === 'exclusive' ? 'bg-red-50/60' : ''}`}
               onClick={() => setViewing(p)}
             >
               <div className="flex items-start justify-between gap-2">
@@ -1019,6 +1183,8 @@ export default function Properties() {
                   <p className="font-medium text-gray-800 text-sm">
                     {formatCurrency(p.price)}{p.price_rent ? ` · ${formatCurrency(p.price_rent)}/tháng` : ''}
                   </p>
+                  {p.listing_type !== 'rent' && <PriceTrend current={p.price} prev={p.price_prev} changedAt={p.price_changed_at} changedBy={p.price_changed_by_name} />}
+                  {p.listing_type !== 'sale' && <PriceTrend current={p.price_rent} prev={p.price_rent_prev} changedAt={p.price_rent_changed_at} changedBy={p.price_rent_changed_by_name} suffix="/tháng" />}
                   <p className="text-xs text-gray-500 truncate">
                     {[p.block, p.zone, p.road].filter(Boolean).join(' · ') || '--'} · {formatArea(p.area_gross)}
                   </p>
@@ -1033,8 +1199,12 @@ export default function Properties() {
 
               <div className="flex items-center gap-4 mt-2 pt-2 border-t border-gray-100 text-xs">
                 <button className="text-blue-500 hover:underline" onClick={e => { e.stopPropagation(); handleEdit(p) }}>Sửa</button>
-                <button className="text-gray-500 hover:underline flex items-center gap-1" onClick={e => { e.stopPropagation(); setCartTarget(p) }}>
-                  <ShoppingCart size={12} /> Thêm vào giỏ
+                <button
+                  className={`hover:underline flex items-center gap-1 ${cartPropertyIds.has(p.id) ? 'text-brand' : 'text-gray-500'}`}
+                  disabled={addToCartMutation.isPending}
+                  onClick={e => { e.stopPropagation(); addToCartMutation.mutate(p) }}
+                >
+                  <ShoppingCart size={12} fill={cartPropertyIds.has(p.id) ? 'currentColor' : 'none'} /> {cartPropertyIds.has(p.id) ? 'Đã trong giỏ' : 'Thêm vào giỏ'}
                 </button>
                 {isAdmin && <button className="text-red-500 hover:underline" onClick={e => { e.stopPropagation(); setDeleteId(p.id) }}>Xóa</button>}
               </div>
@@ -1287,7 +1457,10 @@ export default function Properties() {
           <div className="form-full-compact form-section-header">Thông tin chủ nhà</div>
           <div>
             <label className="label">Tên chủ nhà</label>
-            <input className="input" {...register('owner_name')} placeholder="VD: Anh Bình" />
+            <input className="input" {...register('owner_name', {
+              validate: (v, values) => !values.sync_to_customer || !!(v || '').trim() || 'Nhập tên chủ nhà để chuyển sang Kho khách hàng',
+            })} placeholder="VD: Anh Bình" />
+            {errors.owner_name && <p className="text-red-500 text-xs mt-1">{errors.owner_name.message}</p>}
           </div>
           <div>
             <label className="label">Số điện thoại</label>
@@ -1311,6 +1484,88 @@ export default function Properties() {
           <div className="form-full-compact">
             <label className="label">Ghi chú chủ nhà</label>
             <textarea className="input" rows={2} {...register('owner_notes')} placeholder="VD: Chủ cần bán gấp" />
+          </div>
+
+          {/* Chủ nhà là khách đầu tư (vừa bán vừa có thể mua tiếp) → đẩy sang Kho khách hàng, khỏi nhập lại.
+              Tên/SĐT/email lấy từ các ô chủ nhà ở trên; khối dưới chỉ nhập những trường riêng của khách hàng. */}
+          <div className="form-full-compact rounded-lg border border-blue-200 bg-blue-50/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-start gap-2 cursor-pointer select-none">
+                <input type="checkbox" className="mt-0.5 h-4 w-4 accent-blue-600" {...register('sync_to_customer')} />
+                <span>
+                  <span className="block text-sm font-medium text-gray-800">
+                    {editing?.owner_customer_id ? 'Cập nhật luôn thông tin bên Kho khách hàng' : 'Chủ nhà là khách tiềm năng — chuyển sang Kho khách hàng'}
+                  </span>
+                  <span className="block text-xs text-gray-500">
+                    Tên, SĐT, email lấy từ thông tin chủ nhà ở trên. Nếu SĐT đã có trong Kho khách hàng thì tự liên kết vào khách đó, không tạo trùng.
+                  </span>
+                </span>
+              </label>
+              {editing?.owner_customer_id && (
+                <Badge label={`Đã có trong Kho KH${editing.owner_customer_code ? ` · Mã ${editing.owner_customer_code}` : ''} · ${editing.owner_customer_name}`} color="green" />
+              )}
+            </div>
+
+            {syncToCustomer && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-3 pt-3 border-t border-blue-200">
+                <div>
+                  <label className="label">Nhu cầu</label>
+                  <select className="input" {...register('cust_demand_type', { onChange: () => setValue('cust_finance_type', '') })}>
+                    {Object.entries(CUSTOMER_DEMAND_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Loại khách</label>
+                  <select className="input" {...register('cust_customer_type')}>
+                    <option value="">-- Không rõ --</option>
+                    {Object.entries(CUSTOMER_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Tài chính {custDemandType === 'rent' ? '(thuê)' : '(mua)'}</label>
+                  <select className="input" {...register('cust_finance_type')}>
+                    <option value="">-- Chưa rõ --</option>
+                    {Object.entries(custFinanceOptions).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Phân loại ưu tiên</label>
+                  <select className="input" {...register('cust_classification')}>
+                    <option value="">-- Không --</option>
+                    {Object.entries(LEAD_CLASSIFICATION_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Nguồn chi tiết</label>
+                  <select className="input" {...register('cust_source_detail')}>
+                    <option value="">-- Chọn nguồn --</option>
+                    {CUSTOMER_SOURCES.map(s => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Phân khu quan tâm</label>
+                  <input className="input" {...register('cust_zone_preference')} placeholder="VD: Phân khu The Rainbow" />
+                </div>
+                <div>
+                  <label className="label">Loại BĐS quan tâm</label>
+                  <select className="input" {...register('cust_property_type_interest')}>
+                    <option value="">-- Không rõ --</option>
+                    {PROPERTY_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Diện tích quan tâm</label>
+                  <input className="input" {...register('cust_area_interest')} placeholder="VD: 80-120m²" />
+                </div>
+                <div>
+                  <label className="label">Hướng quan tâm</label>
+                  <select className="input" {...register('cust_direction_interest')}>
+                    <option value="">-- Không rõ --</option>
+                    {DIRECTIONS.map(d => <option key={d} value={d}>{d}</option>)}
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="form-full-compact form-section-header">Giao diện đăng lên web</div>
@@ -1342,28 +1597,6 @@ export default function Properties() {
         loading={deleteMutation.isPending}
         message="Bạn có chắc muốn xóa nhà bán này? Hành động không thể hoàn tác."
       />
-
-      <Modal
-        open={!!cartTarget}
-        onClose={() => { setCartTarget(null); setCartCustomerId(0) }}
-        title="Thêm vào giỏ hàng"
-        size="sm"
-        footer={
-          <>
-            <button className="btn-secondary" onClick={() => { setCartTarget(null); setCartCustomerId(0) }}>Hủy</button>
-            <button className="btn-primary" disabled={!cartCustomerId || addToCartMutation.isPending} onClick={() => addToCartMutation.mutate()}>
-              {addToCartMutation.isPending ? 'Đang thêm...' : 'Thêm vào giỏ'}
-            </button>
-          </>
-        }
-      >
-        <p className="text-sm text-gray-600 mb-3">Căn: <span className="font-medium text-gray-800">{cartTarget?.code || cartTarget?.unit_number} - {cartTarget?.title}</span></p>
-        <label className="label">Chọn khách hàng</label>
-        <select className="input" value={cartCustomerId} onChange={e => setCartCustomerId(Number(e.target.value))}>
-          <option value={0}>-- Chọn khách hàng --</option>
-          {customers.map(c => <option key={c.id} value={c.id}>{c.full_name} {c.phone ? `- ${c.phone}` : ''}</option>)}
-        </select>
-      </Modal>
 
       {/* Image Modal */}
       <Modal
@@ -1488,8 +1721,16 @@ export default function Properties() {
               <div><p className="text-gray-400 text-xs">PN / Toilet</p><p className="font-medium">{viewing.bedrooms || '--'} / {viewing.bathrooms || '--'}</p></div>
               <div><p className="text-gray-400 text-xs">Hướng cửa / ban công</p><p className="font-medium">{viewing.direction || '--'} / {viewing.balcony_direction || '--'}</p></div>
               <div><p className="text-gray-400 text-xs">View</p><p className="font-medium">{viewing.view_type || '--'}</p></div>
-              <div><p className="text-gray-400 text-xs">Giá bán / Giá m²</p><p className="font-medium">{formatCurrency(viewing.price)} / {formatCurrency(viewing.price_per_sqm)}</p></div>
-              <div><p className="text-gray-400 text-xs">Giá thuê</p><p className="font-medium">{viewing.price_rent ? `${formatCurrency(viewing.price_rent)}/tháng` : '--'}</p></div>
+              <div>
+                <p className="text-gray-400 text-xs">Giá bán / Giá m²</p>
+                <p className="font-medium">{formatMoneyPrecise(viewing.price)} / {formatMoneyPrecise(viewing.price_per_sqm)}</p>
+                <PriceTrend current={viewing.price} prev={viewing.price_prev} changedAt={viewing.price_changed_at} changedBy={viewing.price_changed_by_name} />
+              </div>
+              <div>
+                <p className="text-gray-400 text-xs">Giá thuê</p>
+                <p className="font-medium">{viewing.price_rent ? `${formatMoneyPrecise(viewing.price_rent)}/tháng` : '--'}</p>
+                <PriceTrend current={viewing.price_rent} prev={viewing.price_rent_prev} changedAt={viewing.price_rent_changed_at} changedBy={viewing.price_rent_changed_by_name} suffix="/tháng" />
+              </div>
               {viewing.listing_type !== 'rent' && (
                 <div><p className="text-gray-400 text-xs">Hoa hồng bán</p><p className="font-medium">{formatCommission(viewing.commission_sale_type, viewing.commission_sale_value, viewing.price)}</p></div>
               )}
@@ -1507,10 +1748,63 @@ export default function Properties() {
                 </p>
               </div>
             </div>
-            {viewing.description && (
+            {(viewing.description || descHistory.length > 0) && (
               <div className="mb-5">
-                <p className="text-gray-400 text-xs mb-1">Mô tả</p>
-                <p className="text-sm text-gray-700">{viewing.description}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <p className="text-gray-400 text-xs">Mô tả</p>
+                  {descHistory.length > 0 && (
+                    <p className="text-xs text-gray-400">
+                      Sửa lần cuối: <span className="text-gray-600 font-medium">{descHistory[0].user_name || '--'}</span> · {formatDate(descHistory[0].changed_at)} {formatTime(descHistory[0].changed_at)}
+                      <button className="ml-2 text-blue-500 hover:underline" onClick={() => setShowDescHistory(v => !v)}>
+                        {showDescHistory ? 'Ẩn bản cũ' : `Xem các bản cũ (${descHistory.length})`}
+                      </button>
+                    </p>
+                  )}
+                </div>
+                <p className="text-sm text-gray-700 whitespace-pre-wrap">{viewing.description || <span className="text-gray-400">(trống)</span>}</p>
+                {showDescHistory && (
+                  <div className="mt-2 bg-gray-50 rounded-lg divide-y divide-gray-100 max-h-80 overflow-y-auto">
+                    {descHistory.map(h => (
+                      <div key={h.id} className="px-3 py-2">
+                        <p className="text-xs text-gray-400 mb-1">
+                          <span className="text-gray-600 font-medium">{h.user_name || '--'}</span> · {formatDate(h.changed_at)} {formatTime(h.changed_at)}
+                          <span className="ml-2"><del className="bg-red-50 text-red-600">đỏ</del> = bị xoá · <ins className="bg-green-100 text-green-800 no-underline">xanh</ins> = thêm mới</span>
+                        </p>
+                        <TextDiff oldText={h.old_value} newText={h.new_value} className="text-sm" />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {priceHistory.length > 0 && (
+              <div className="mb-5">
+                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Lịch sử biến động giá</p>
+                <div className="bg-gray-50 rounded-lg divide-y divide-gray-100 max-h-56 overflow-y-auto">
+                  {priceHistory.map(h => {
+                    const up = h.new_value > h.old_value
+                    const pct = h.old_value ? ((h.new_value - h.old_value) / h.old_value) * 100 : null
+                    const suffix = h.field === 'price_rent' ? '/tháng' : ''
+                    return (
+                      <div key={h.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                        <div className="min-w-0">
+                          <span className="text-gray-500 text-xs mr-2">{h.field === 'price_rent' ? 'Giá thuê' : 'Giá bán'}</span>
+                          <span className="text-gray-400 line-through">{formatMoneyPrecise(h.old_value)}{h.old_value ? suffix : ''}</span>
+                          <span className="mx-1.5 text-gray-400">→</span>
+                          <span className="font-medium">{formatMoneyPrecise(h.new_value)}{h.new_value ? suffix : ''}</span>
+                          {pct !== null && h.new_value > 0 && (
+                            <span className={`ml-2 inline-flex items-center gap-0.5 text-xs font-semibold ${up ? 'text-green-600' : 'text-red-600'}`}>
+                              {up ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                              {formatPctChange(pct)}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs text-gray-400 whitespace-nowrap">{h.changed_by_name || '--'} · {formatDate(h.changed_at)} {formatTime(h.changed_at)}</span>
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             )}
 
@@ -1521,6 +1815,9 @@ export default function Properties() {
                   <div><p className="text-gray-400 text-xs">Tên chủ nhà</p><p className="font-medium">{viewing.owner_name}</p></div>
                   <div><p className="text-gray-400 text-xs">SĐT / SĐT phụ</p><p className="font-medium flex items-center gap-2"><MaskedPhone phone={viewing.owner_phone} /> / <MaskedPhone phone={viewing.owner_phone_2} /></p></div>
                   <div><p className="text-gray-400 text-xs">Trạng thái liên hệ</p><p className="font-medium">{CONTACT_STATUS_LABELS[viewing.contact_status] ?? viewing.contact_status ?? '--'}</p></div>
+                  {viewing.owner_customer_id && (
+                    <div><p className="text-gray-400 text-xs">Kho khách hàng</p><p className="font-medium text-green-700">Đã liên kết{viewing.owner_customer_code ? ` · Mã ${viewing.owner_customer_code}` : ''}</p></div>
+                  )}
                   {viewing.owner_notes && <div className="col-span-2 sm:col-span-3"><p className="text-gray-400 text-xs">Ghi chú</p><p className="font-medium">{viewing.owner_notes}</p></div>}
                 </div>
               </div>
@@ -1543,11 +1840,20 @@ export default function Properties() {
                       {log.metadata?.changes && Object.keys(log.metadata.changes).length > 0 ? (
                         <table className="w-full text-xs mt-1.5">
                           <tbody>
-                            {Object.entries(log.metadata.changes).map(([field, { old: oldVal, new: newVal }]) => (
+                            {Object.entries(log.metadata.changes).map(([field, { old: oldVal, new: newVal }]) => ['description', 'web_description', 'notes'].includes(field) ? (
+                              <tr key={field}>
+                                <td className="py-0.5 pr-3 text-gray-500 capitalize whitespace-nowrap align-top">{fieldLabel(field)}</td>
+                                <td colSpan={2} className="py-0.5"><TextDiff oldText={String(oldVal ?? '')} newText={String(newVal ?? '')} /></td>
+                              </tr>
+                            ) : (
                               <tr key={field}>
                                 <td className="py-0.5 pr-3 text-gray-500 capitalize whitespace-nowrap">{fieldLabel(field)}</td>
                                 <td className="py-0.5 pr-3 text-red-500 line-through decoration-red-300">{formatDiffValue(field, oldVal, 'property')}</td>
-                                <td className="py-0.5 text-green-600 font-medium">{formatDiffValue(field, newVal, 'property')}</td>
+                                <td className="py-0.5 text-green-600 font-medium">{formatDiffValue(field, newVal, 'property')}{(() => { const t = diffTrend(field, oldVal, newVal); return t && (
+                                  <span className={`ml-1.5 inline-flex items-center gap-0.5 font-semibold ${t.up ? 'text-green-600' : 'text-red-600'}`}>
+                                    {t.up ? <TrendingUp size={11} /> : <TrendingDown size={11} />}{formatPctChange(t.pct)}
+                                  </span>
+                                ) })()}</td>
                               </tr>
                             ))}
                           </tbody>

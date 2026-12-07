@@ -8,10 +8,12 @@ import { CARE_LOG_TYPE_LABELS } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
 import LoadingState from '@/components/ui/LoadingState'
 import toast from 'react-hot-toast'
+import { useAuthStore, canCareCustomer, canDeleteCareLog } from '@/store/authStore'
 
 export default function CareLogTimeline() {
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Customer | null>(null)
+  const currentUser = useAuthStore(s => s.user)
   const [newLogType, setNewLogType] = useState('call')
   const [newLogContent, setNewLogContent] = useState('')
   const qc = useQueryClient()
@@ -72,7 +74,7 @@ export default function CareLogTimeline() {
                   onClick={() => setSelected(c)}
                   className={`flex flex-col items-start w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${selected?.id === c.id ? 'bg-blue-50 text-blue-700' : 'text-gray-700 hover:bg-gray-50'}`}
                 >
-                  <span className="font-medium">{c.full_name}</span>
+                  <span className="font-medium flex items-center gap-1.5">{c.full_name}{c.scope === 'company' && <span className="badge-blue !text-[10px] !px-1.5 !py-0">Chung</span>}</span>
                   <span className="text-xs text-gray-400">{c.phone || '--'}</span>
                 </button>
               ))}
@@ -102,7 +104,10 @@ export default function CareLogTimeline() {
               <span className="text-xs text-gray-400">{selected.assigned_to_name ? `Sale: ${selected.assigned_to_name}` : ''}</span>
             </div>
 
-            <div className="flex gap-2 mb-5">
+            {!canCareCustomer(currentUser, selected) && (
+              <p className="text-xs text-gray-500 bg-gray-50 rounded px-3 py-2 mb-5">Chỉ xem — khách này do sale khác phụ trách, bạn không thêm/xoá nhật ký được.</p>
+            )}
+            {canCareCustomer(currentUser, selected) && <div className="flex gap-2 mb-5">
               <select className="input w-44" value={newLogType} onChange={e => setNewLogType(e.target.value)}>
                 {Object.entries(CARE_LOG_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
@@ -110,7 +115,7 @@ export default function CareLogTimeline() {
               <button className="btn-primary" disabled={!newLogContent.trim() || addLogMutation.isPending} onClick={() => addLogMutation.mutate()}>
                 <Plus size={16} /> Thêm
               </button>
-            </div>
+            </div>}
 
             {logsLoading ? (
               <LoadingState rows={4} />
@@ -118,12 +123,12 @@ export default function CareLogTimeline() {
               <EmptyState message="Chưa có nhật ký chăm sóc nào" />
             ) : (
               <div className="relative pl-5 border-l-2 border-gray-100 space-y-4">
-                {careLogs.map((log: { id: number; log_date: string; log_type: string; content: string; created_by_name?: string }) => (
+                {careLogs.map((log: { id: number; log_date: string; log_type: string; content: string; created_by?: number; created_by_name?: string }) => (
                   <div key={log.id} className="relative">
                     <span className="absolute -left-[26px] top-0.5 w-3 h-3 rounded-full bg-brand border-2 border-white" />
                     <div className="flex items-center justify-between">
                       <p className="text-xs text-gray-400">{formatDateTime(log.log_date)}</p>
-                      <button className="text-gray-300 hover:text-red-500" onClick={() => deleteLogMutation.mutate(log.id)}>
+                      <button className={`text-gray-300 hover:text-red-500 ${canDeleteCareLog(currentUser, selected, log) ? '' : 'hidden'}`} onClick={() => deleteLogMutation.mutate(log.id)}>
                         <Trash2 size={12} />
                       </button>
                     </div>

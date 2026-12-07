@@ -10,9 +10,10 @@ export const formatDate = (date: string | null | undefined, fmt = 'DD/MM/YYYY'):
   return dayjs(date).format(fmt)
 }
 
+// Thời điểm đầy đủ tới từng giây — dùng cho mọi cột/ô thời gian (nhiều người cùng sửa, cần biết chính xác ai làm trước sau).
 export const formatDateTime = (date: string | null | undefined): string => {
   if (!date) return '--'
-  return dayjs(date).format('HH:mm DD/MM/YYYY')
+  return dayjs(date).format('DD/MM/YYYY HH:mm:ss')
 }
 
 export const formatTime = (date: string | null | undefined): string => {
@@ -27,6 +28,22 @@ export const formatCurrency = (value: number | null | undefined): string => {
   if (value >= 1_000_000_000) return (value / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '') + ' tỷ'
   if (value >= 1_000_000) return (value / 1_000_000).toFixed(0) + ' triệu'
   return value.toLocaleString('vi-VN') + ' đ'
+}
+
+// Như formatCurrency nhưng giữ đủ số lẻ (tới 4 số sau dấu với tỷ, 2 với triệu) — dùng khi so giá cũ/mới,
+// để thay đổi nhỏ (VD 9.4934 → 9.4935 tỷ) không bị làm tròn thành 2 giá trông y hệt nhau.
+export const formatMoneyPrecise = (value: number | string | null | undefined): string => {
+  const v = Number(value) || 0
+  if (!v) return '--'
+  if (v >= 1_000_000_000) return `${Number((v / 1_000_000_000).toFixed(4))} tỷ`
+  if (v >= 1_000_000) return `${Number((v / 1_000_000).toFixed(2))} triệu`
+  return v.toLocaleString('vi-VN') + ' đ'
+}
+
+// % chênh lệch giá, hiện thêm số lẻ khi thay đổi rất nhỏ để không ra "+0%".
+export const formatPctChange = (pct: number): string => {
+  const digits = Math.abs(pct) < 0.1 ? 3 : 1
+  return `${pct > 0 ? '+' : ''}${Number(pct.toFixed(digits))}%`
 }
 
 export const formatArea = (area: number | null | undefined): string => {

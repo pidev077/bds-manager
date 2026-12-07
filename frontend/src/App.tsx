@@ -23,7 +23,7 @@ import { useAuthStore } from '@/store/authStore'
 function ProtectedRoute({ children, adminOnly = false, segment }: { children: React.ReactNode; adminOnly?: boolean; segment?: 'sale' | 'rent' }) {
   const user = useAuthStore(s => s.user)
   if (!user) return <Navigate to="/" replace />
-  if (adminOnly && !user.is_admin && !user.is_manager) return <Navigate to="/dashboard" replace />
+  if (adminOnly && !user.is_admin) return <Navigate to="/dashboard" replace />
   // Nhân viên bị giới hạn phân khúc không được vào thẳng trang giỏ hàng của phân khúc khác qua URL
   if (segment && !user.is_admin && !user.is_manager && user.segment && user.segment !== 'both' && user.segment !== segment) {
     return <Navigate to="/dashboard" replace />

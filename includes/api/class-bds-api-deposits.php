@@ -103,7 +103,7 @@ class BDS_API_Deposits extends BDS_API_Base {
         $id = (int) $request['id'];
         $existing = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}bds_deposits WHERE id = %d", $id));
         if (!$existing) return $this->not_found();
-        if (!$this->can_access_record($existing)) return $this->forbidden();
+        if (!$this->can_edit_record($existing)) return $this->forbidden();
 
         $data = [];
         foreach (['name', 'campaign', 'project', 'zone', 'activity_status', 'booking_status', 'property_type', 'specific_request', 'notes'] as $f) {

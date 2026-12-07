@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, SlidersHorizontal } from 'lucide-react'
 import { appointmentsApi, customersApi } from '@/lib/api'
-import { useAuthStore } from '@/store/authStore'
+import { useAuthStore, canEditRecord, VIEW_ONLY_MESSAGE } from '@/store/authStore'
 import { formatDateTime } from '@/lib/utils'
 import type { Appointment } from '@/types'
 import { APPOINTMENT_TYPE_LABELS, APPOINTMENT_STATUS_LABELS } from '@/types'
@@ -51,6 +51,8 @@ export default function Appointments() {
   const [editing, setEditing] = useState<Appointment | null>(null)
   const [deleteId, setDeleteId] = useState<number | null>(null)
   const isAdmin = !!useAuthStore(s => s.user)?.is_admin
+  const currentUser = useAuthStore(s => s.user)
+  const canEditRow = (row: Appointment) => canEditRecord(currentUser, row)
   const qc = useQueryClient()
   const location = useLocation()
   const navigate = useNavigate()
@@ -98,6 +100,7 @@ export default function Appointments() {
   })
 
   const handleEdit = (a: Appointment) => {
+    if (!canEditRow(a)) { toast.error(VIEW_ONLY_MESSAGE); return }
     setEditing(a)
     reset({ type: a.type, customer_id: a.customer_id, appointment_date: a.appointment_date?.slice(0, 16) ?? '', location: a.location, status: a.status, notes: a.notes })
     setOpenForm(true)
@@ -194,14 +197,14 @@ export default function Appointments() {
                         dot
                       />
                     </td>
-                    <td className="table-cell text-gray-400">{formatDateTime(a.status_updated_at)}</td>
+                    <td className="table-cell text-gray-400 whitespace-nowrap">{formatDateTime(a.status_updated_at)}</td>
                     <td className="table-cell text-gray-500">{a.location || '--'}</td>
-                    <td className="table-cell text-gray-600">{formatDateTime(a.appointment_date)}</td>
-                    <td className="table-cell text-gray-400">{formatDateTime(a.created_at)}</td>
+                    <td className="table-cell text-gray-600 whitespace-nowrap">{formatDateTime(a.appointment_date)}</td>
+                    <td className="table-cell text-gray-400 whitespace-nowrap">{formatDateTime(a.created_at)}</td>
                     <td className="table-cell text-gray-500">{a.created_by_name || '--'}</td>
                     <td className="table-cell">
                       <div className="flex gap-2">
-                        <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(a)}>Sửa</button>
+                        {canEditRow(a) && <button className="text-xs text-blue-500 hover:underline" onClick={() => handleEdit(a)}>Sửa</button>}
                         {isAdmin && <button className="text-xs text-red-500 hover:underline" onClick={() => setDeleteId(a.id)}>Xóa</button>}
                       </div>
                     </td>

@@ -89,7 +89,34 @@ export interface Property {
   owner_selling_price: number | null
   owner_commission_rate: number | null
   owner_notes: string
+  // Chủ nhà đã chuyển sang Kho khách hàng (khách đầu tư/tiềm năng) — null nếu chưa liên kết.
+  owner_customer_id: number | null
+  // Lần đổi giá gần nhất (từ bds_price_history) — null nếu giá chưa từng đổi.
+  // Lần sửa mô tả gần nhất (từ Nhật ký hoạt động) — null nếu chưa ai sửa.
+  description_changed_at: string | null
+  description_changed_by_name: string
+  price_prev: number | null
+  price_changed_at: string | null
+  price_changed_by_name: string
+  price_rent_prev: number | null
+  price_rent_changed_at: string | null
+  price_rent_changed_by_name: string
+  owner_customer_code: string
+  owner_customer_name: string
+  cust_demand_type: string
+  cust_customer_type: string
+  cust_finance_type: string
+  cust_classification: string
+  cust_source_detail: string
+  cust_zone_preference: string
+  cust_property_type_interest: string
+  cust_area_interest: string
+  cust_direction_interest: string
+  // Chỉ có trong response của create/update khi có yêu cầu chuyển chủ nhà sang Kho khách hàng.
+  customer_sync?: { status: 'created' | 'linked' | 'updated' | 'conflict' | 'error'; customer_id?: number; message: string }
 }
+
+export const CUSTOMER_SOURCES = ['Facebook', 'Zalo', 'Website', 'Giới thiệu', 'Sự kiện', 'Telemarketing', 'idp-form-submission', 'Chủ nhà ký gửi', 'Khác']
 
 export const CONTACT_STATUS_LABELS: Record<string, string> = {
   contacted: 'Đã liên hệ',
@@ -106,6 +133,10 @@ export const LEGAL_STATUS_LABELS: Record<string, string> = {
 export interface Project {
   id: number
   name: string
+  web_description: string | null
+  images: string[] | null
+  video_url: string | null
+  is_published: boolean
   created_at: string
   property_count: number
 }
@@ -214,6 +245,10 @@ export interface Customer {
   area_interest: string
   direction_interest: string
   notes: string
+  // Khách chung của công ty (ai cũng xem + ghi nhật ký, chỉ admin sửa) / khách riêng của 1 sale.
+  scope: 'company' | 'personal'
+  my_claim_pending?: boolean
+  claim_pending_count?: number
   assigned_to: number
   assigned_to_name?: string
   created_by: number
@@ -544,7 +579,6 @@ export interface User {
 // ─── Cart Item ────────────────────────────────────────────────────────────────
 export interface CartItem {
   id: number
-  customer_id: number
   property_id: number
   property_code?: string
   property_title?: string
@@ -584,6 +618,19 @@ export const DOCUMENT_CATEGORY_LABELS: Record<string, string> = {
 }
 
 // ─── Care Log ─────────────────────────────────────────────────────────────────
+export interface CustomerClaim {
+  id: number
+  customer_id: number
+  customer_name: string
+  customer_phone: string
+  customer_scope: string
+  requested_by: number
+  requested_by_name?: string
+  note: string
+  status: 'pending' | 'approved' | 'rejected'
+  created_at: string
+}
+
 export interface CareLog {
   id: number
   customer_id: number
@@ -662,4 +709,22 @@ export interface SaleRequest {
   handler: number | null
   created_by: number
   created_at: string
+}
+
+export interface DescriptionHistoryItem {
+  id: number
+  old_value: string
+  new_value: string
+  user_name: string
+  changed_at: string
+}
+
+export interface PriceHistoryItem {
+  id: number
+  field: 'price' | 'price_rent'
+  old_value: number
+  new_value: number
+  changed_by: number
+  changed_by_name?: string
+  changed_at: string
 }
