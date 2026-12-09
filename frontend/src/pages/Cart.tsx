@@ -1,12 +1,11 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, Search, Trash2 } from 'lucide-react'
+import { Plus, Search } from 'lucide-react'
 import { cartApi, propertiesApi } from '@/lib/api'
-import { formatCurrency, formatArea } from '@/lib/utils'
+import { formatCurrency } from '@/lib/utils'
 import type { CartItem, Property } from '@/types'
-import { getPropertyStatusLabel } from '@/types'
 import EmptyState from '@/components/ui/EmptyState'
-import LoadingState from '@/components/ui/LoadingState'
+import Properties from '@/pages/Properties'
 import Modal from '@/components/ui/Modal'
 import toast from 'react-hot-toast'
 
@@ -21,7 +20,7 @@ export default function CartBoard({ listingType, title }: { listingType: 'sale' 
 
   const cartQueryKey = ['cart', listingType]
 
-  const { data: cartData, isLoading } = useQuery({
+  const { data: cartData } = useQuery({
     queryKey: cartQueryKey,
     queryFn: () => cartApi.list(listingType),
   })
@@ -39,72 +38,24 @@ export default function CartBoard({ listingType, title }: { listingType: 'sale' 
     onSuccess: () => {
       toast.success('Đã thêm vào giỏ hàng')
       qc.invalidateQueries({ queryKey: ['cart'] })
+      qc.invalidateQueries({ queryKey: ['properties'] })
     },
     onError: () => toast.error('Có lỗi xảy ra!'),
   })
 
-  const removeMutation = useMutation({
-    mutationFn: (id: number) => cartApi.remove(id),
-    onSuccess: () => {
-      toast.success('Đã xóa khỏi giỏ hàng')
-      qc.invalidateQueries({ queryKey: ['cart'] })
-    },
-    onError: () => toast.error('Không thể xóa!'),
-  })
-
   const existingPropertyIds = new Set(items.map(i => i.property_id))
-  const priceLabel = listingType === 'rent' ? 'Giá thuê' : 'Giá bán'
 
   return (
     <div>
-      <div className="page-header">
-        <h1 className="page-title">{title}</h1>
-        <button className="btn-primary" onClick={() => { setPropertySearch(''); setOpenAdd(true) }}>
-          <Plus size={16} /> Thêm căn vào giỏ
-        </button>
-      </div>
-
-      <p className="text-sm text-gray-500 mb-4">Giỏ hàng cá nhân của bạn — bấm icon giỏ hàng ở Kho sản phẩm để thêm căn vào đây.</p>
-
-        <div className="bds-card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr>
-                  {['Mã căn', 'Tên căn', 'Dự án', 'Trạng thái', priceLabel, 'DT', 'PN', 'Thao tác'].map(h => (
-                    <th key={h} className="table-header">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {isLoading ? (
-                  <tr><td colSpan={8}><LoadingState /></td></tr>
-                ) : items.length === 0 ? (
-                  <tr><td colSpan={8}><EmptyState message="Giỏ hàng trống" /></td></tr>
-                ) : items.map(i => (
-                  <tr key={i.id} className="table-row">
-                    <td className="table-cell font-medium text-blue-600">{i.property_code || `#${i.property_id}`}</td>
-                    <td className="table-cell">{i.property_title || '--'}</td>
-                    <td className="table-cell text-gray-500">{i.property_project || '--'}</td>
-                    <td className="table-cell text-gray-500">{i.property_status ? getPropertyStatusLabel(i.property_status, i.property_listing_type) : '--'}</td>
-                    <td className="table-cell font-medium">
-                      {listingType === 'rent'
-                        ? (i.property_price_rent ? `${formatCurrency(i.property_price_rent)}/tháng` : '--')
-                        : (i.property_price ? formatCurrency(i.property_price) : '--')}
-                    </td>
-                    <td className="table-cell">{i.property_area_gross ? formatArea(i.property_area_gross) : '--'}</td>
-                    <td className="table-cell">{i.property_bedrooms || '--'}</td>
-                    <td className="table-cell">
-                      <button className="text-xs text-red-500 hover:underline flex items-center gap-1" onClick={() => removeMutation.mutate(i.id)}>
-                        <Trash2 size={12} /> Xóa
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+      <Properties
+        cartMode={listingType}
+        cartTitle={title}
+        headerAction={
+          <button className="btn-primary" onClick={() => { setPropertySearch(''); setOpenAdd(true) }}>
+            <Plus size={16} /> Thêm căn vào giỏ
+          </button>
+        }
+      />
 
       <Modal open={openAdd} onClose={() => setOpenAdd(false)} title="Thêm căn vào giỏ hàng" size="lg">
         <div className="relative mb-3">

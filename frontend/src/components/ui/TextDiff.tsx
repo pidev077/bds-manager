@@ -1,50 +1,61 @@
-// So sánh 2 bản văn bản theo từng từ: phần bị xoá gạch đỏ, phần thêm tô xanh, phần giữ nguyên để thường —
-// nhìn vào là thấy ngay người sửa đã đổi chỗ nào, không phải tự dò 2 đoạn dài.
+// So sánh 2 bản văn bản theo TỪNG CÂU (không xen kẽ từng chữ cho đỡ rối):
+// câu bị xoá hiện nguyên câu gạch đỏ, câu thêm mới hiện nguyên câu nền xanh, câu giữ nguyên để thường.
 type Part = { type: 'same' | 'add' | 'del'; text: string }
 
-// Tách cả dấu câu thành token riêng để "bản." → "bản.123" chỉ tô đúng phần "123" thêm vào.
-const tokenize = (s: string) => s.split(/(\s+|[,.;:!?()/-])/).filter(t => t !== '')
+// Tách câu: sau dấu . ! ? … (kèm khoảng trắng) hoặc xuống dòng. Bỏ khoảng trắng thừa để so cho đúng.
+const splitSentences = (s: string): string[] =>
+  s.split(/(?<=[.!?…])\s+|\n+/).map(t => t.trim()).filter(t => t !== '')
 
-export function diffWords(oldText: string, newText: string): Part[] {
-  const a = tokenize(oldText)
-  const b = tokenize(newText)
-  // Văn bản quá dài → bỏ qua so từng từ (tránh treo trình duyệt), chỉ hiện bản cũ bị xoá / bản mới thêm.
-  if (a.length * b.length > 400_000) return [{ type: 'del', text: oldText }, { type: 'add', text: newText }]
-
-  // Bảng LCS (dãy con chung dài nhất) tính từ cuối lên.
+export function diffSentences(oldText: string, newText: string): Part[] {
+  const a = splitSentences(oldText)
+  const b = splitSentences(newText)
+  // Bảng LCS (dãy câu chung dài nhất) tính từ cuối lên.
   const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0))
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
       lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
     }
   }
+  // Trong mỗi đoạn thay đổi: gom hết câu xoá lên trước, câu mới xuống sau — không đan xen.
   const parts: Part[] = []
-  const push = (type: Part['type'], text: string) => {
-    const last = parts[parts.length - 1]
-    if (last && last.type === type) last.text += text
-    else parts.push({ type, text })
+  let dels: string[] = [], adds: string[] = []
+  const flush = () => {
+    dels.forEach(t => parts.push({ type: 'del', text: t }))
+    adds.forEach(t => parts.push({ type: 'add', text: t }))
+    dels = []; adds = []
   }
   let i = 0, j = 0
   while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) { push('same', a[i]); i++; j++ }
-    else if (lcs[i + 1][j] >= lcs[i][j + 1]) { push('del', a[i]); i++ }
-    else { push('add', b[j]); j++ }
+    if (a[i] === b[j]) { flush(); parts.push({ type: 'same', text: a[i] }); i++; j++ }
+    else if (lcs[i + 1][j] >= lcs[i][j + 1]) dels.push(a[i++])
+    else adds.push(b[j++])
   }
-  while (i < a.length) push('del', a[i++])
-  while (j < b.length) push('add', b[j++])
+  while (i < a.length) dels.push(a[i++])
+  while (j < b.length) adds.push(b[j++])
+  flush()
   return parts
 }
 
 export default function TextDiff({ oldText, newText, className = '' }: { oldText: string; newText: string; className?: string }) {
-  const parts = diffWords(oldText || '', newText || '')
+  const parts = diffSentences(oldText || '', newText || '')
+  if (!parts.length) return <p className={`text-gray-400 ${className}`}>(trống)</p>
   return (
-    <p className={`whitespace-pre-wrap break-words text-gray-700 ${className}`}>
+    <div className={`space-y-1 break-words text-gray-700 ${className}`}>
       {parts.map((p, k) =>
-        p.type === 'same' ? <span key={k}>{p.text}</span>
-          : p.type === 'del' ? <del key={k} className="bg-red-50 text-red-600 decoration-red-400">{p.text}</del>
-          : <ins key={k} className="bg-green-100 text-green-800 no-underline rounded-sm">{p.text}</ins>
+        p.type === 'same' ? (
+          <p key={k} className="pl-6 text-gray-500">{p.text}</p>
+        ) : p.type === 'del' ? (
+          <p key={k} className="flex gap-2 rounded bg-red-50 px-1.5 py-0.5">
+            <span className="w-4 shrink-0 text-center font-bold text-red-500">−</span>
+            <del className="text-red-600 decoration-red-400">{p.text}</del>
+          </p>
+        ) : (
+          <p key={k} className="flex gap-2 rounded bg-green-50 px-1.5 py-0.5">
+            <span className="w-4 shrink-0 text-center font-bold text-green-600">+</span>
+            <span className="text-green-800">{p.text}</span>
+          </p>
+        )
       )}
-      {!oldText && !newText && <span className="text-gray-400">(trống)</span>}
-    </p>
+    </div>
   )
 }

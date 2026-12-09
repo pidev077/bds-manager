@@ -16,6 +16,10 @@ class BDS_API_Cart extends BDS_API_Base {
         register_rest_route($ns, '/cart/property-ids', [
             ['methods' => 'GET', 'callback' => [$this, 'get_property_ids'], 'permission_callback' => [$this, 'permission_callback']],
         ]);
+        // Bỏ 1 căn khỏi giỏ của chính mình theo id căn (trang giỏ hàng hiển thị theo căn, không theo dòng giỏ).
+        register_rest_route($ns, '/cart/property/(?P<property_id>\d+)', [
+            ['methods' => 'DELETE', 'callback' => [$this, 'delete_by_property'], 'permission_callback' => [$this, 'permission_callback']],
+        ]);
         register_rest_route($ns, '/cart/(?P<id>\d+)', [
             ['methods' => 'DELETE', 'callback' => [$this, 'delete_item'], 'permission_callback' => [$this, 'permission_callback']],
         ]);
@@ -127,5 +131,17 @@ class BDS_API_Cart extends BDS_API_Base {
         $wpdb->delete($t, ['added_by' => (int) $existing->added_by, 'property_id' => (int) $existing->property_id], ['%d', '%d']);
         BDS_Activity_Logger::log_delete('cart_item', $id);
         return new WP_REST_Response(['deleted' => true, 'id' => $id]);
+    }
+
+    public function delete_by_property(WP_REST_Request $request): WP_REST_Response|WP_Error {
+        global $wpdb;
+        $t   = $wpdb->prefix . 'bds_cart_items';
+        $pid = (int) $request['property_id'];
+        $uid = get_current_user_id();
+        $first = $wpdb->get_var($wpdb->prepare("SELECT MIN(id) FROM {$t} WHERE added_by = %d AND property_id = %d", $uid, $pid));
+        if (!$first) return $this->not_found();
+        $wpdb->delete($t, ['added_by' => $uid, 'property_id' => $pid], ['%d', '%d']);
+        BDS_Activity_Logger::log_delete('cart_item', (int) $first);
+        return new WP_REST_Response(['deleted' => true, 'property_id' => $pid]);
     }
 }

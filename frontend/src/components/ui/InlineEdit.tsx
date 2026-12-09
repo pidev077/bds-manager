@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Pencil } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { formatCurrency } from '@/lib/utils'
 
 // Sửa nhanh 1 ô ngay trên bảng (không phải mở popup Sửa): bấm vào ô → hiện ô nhập, Enter/bấm ra ngoài
@@ -54,12 +54,15 @@ function useClickEdit() {
 function DisplayTrigger({ children, onOpen, title }: { children: ReactNode; onOpen: () => void; title: string }) {
   return (
     <div
-      className="group relative rounded px-1 -mx-1 cursor-text hover:bg-yellow-50 hover:ring-1 hover:ring-yellow-300"
+      className="group relative rounded px-1 -mx-1 cursor-pointer hover:bg-amber-50 hover:ring-1 hover:ring-brand/50"
       title={title}
       onClick={e => { e.stopPropagation(); onOpen() }}
     >
       {children}
-      <Pencil size={10} className="absolute top-0.5 right-0.5 text-gray-400 opacity-0 group-hover:opacity-100" />
+      {/* Nhãn "Cập nhật" hiện khi rê chuột — ý là cập nhật thông tin mới (giá, mô tả...), không phải "sửa lỗi" */}
+      <span className="pointer-events-none absolute -top-2.5 right-0 z-10 hidden items-center gap-0.5 whitespace-nowrap rounded-full bg-brand px-1.5 py-px text-[9px] font-semibold leading-3 text-white shadow-sm group-hover:inline-flex">
+        <RefreshCw size={8} strokeWidth={3} /> Cập nhật
+      </span>
     </div>
   )
 }
@@ -87,7 +90,7 @@ export function InlineMoney({ value, defaultUnit, display, onSave }: {
     try { await onSave(parsed); setEditing(false) } catch { done.current = false } finally { setSaving(false) }
   }
 
-  if (!editing) return <DisplayTrigger onOpen={open} title="Bấm để sửa nhanh">{display}</DisplayTrigger>
+  if (!editing) return <DisplayTrigger onOpen={open} title="Bấm để cập nhật">{display}</DisplayTrigger>
 
   return (
     <div className="min-w-[120px]" onClick={e => e.stopPropagation()}>
@@ -136,7 +139,7 @@ export function InlineText({ value, display, onSave, placeholder }: {
     try { await onSave(text); setEditing(false) } catch { done.current = false } finally { setSaving(false) }
   }
 
-  if (!editing) return <DisplayTrigger onOpen={open} title={value ? `${value}\n\n(Bấm để sửa nhanh)` : 'Bấm để sửa nhanh'}>{display}</DisplayTrigger>
+  if (!editing) return <DisplayTrigger onOpen={open} title={value ? `${value}\n\n(Bấm để cập nhật)` : 'Bấm để cập nhật'}>{display}</DisplayTrigger>
 
   return (
     <div className="w-64" onClick={e => e.stopPropagation()}>
@@ -179,7 +182,7 @@ export function InlineInput({ value, display, onSave, placeholder }: {
     try { await onSave(text.trim()); setEditing(false) } catch { done.current = false } finally { setSaving(false) }
   }
 
-  if (!editing) return <DisplayTrigger onOpen={open} title="Bấm để sửa nhanh">{display}</DisplayTrigger>
+  if (!editing) return <DisplayTrigger onOpen={open} title="Bấm để cập nhật">{display}</DisplayTrigger>
 
   return (
     <div className="min-w-[90px]" onClick={e => e.stopPropagation()}>
@@ -229,7 +232,7 @@ export function InlineSelect({ value, options, display, onSave, emptyLabel = '--
     try { await onSave(v); setEditing(false) } catch { done.current = false } finally { setSaving(false) }
   }
 
-  if (!editing) return <DisplayTrigger onOpen={open} title="Bấm để sửa nhanh">{display}</DisplayTrigger>
+  if (!editing) return <DisplayTrigger onOpen={open} title="Bấm để cập nhật">{display}</DisplayTrigger>
 
   return (
     <div className="min-w-[130px]" onClick={e => e.stopPropagation()}>

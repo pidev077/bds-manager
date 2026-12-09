@@ -83,6 +83,12 @@ class BDS_API_Properties extends BDS_API_Base {
             $where[] = $segment_where;
         }
 
+        // Trang Giỏ hàng dùng lại đúng bảng Kho sản phẩm, chỉ lấy các căn trong giỏ cá nhân của người đang đăng nhập.
+        if ($request->get_param('in_cart')) {
+            $where[] = "id IN (SELECT property_id FROM {$wpdb->prefix}bds_cart_items WHERE added_by = %d)";
+            $vals[]  = get_current_user_id();
+        }
+
         if ($request->get_param('created_today')) {
             $today = current_time('Y-m-d');
             $where[] = '(DATE(created_at) = %s OR DATE(updated_at) = %s)';

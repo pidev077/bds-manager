@@ -178,6 +178,7 @@ export const cartApi = {
   propertyIds: () => api.get<number[]>('/cart/property-ids'),
   add: (data: { property_id: number }) => api.post('/cart', data),
   remove: (id: number) => api.delete(`/cart/${id}`),
+  removeByProperty: (propertyId: number) => api.delete(`/cart/property/${propertyId}`),
 }
 
 // ─── Documents ────────────────────────────────────────────────────────────────

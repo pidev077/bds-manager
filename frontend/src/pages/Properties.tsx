@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Plus, Search, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, Link2, ShoppingCart, ImagePlus, X, SlidersHorizontal, Crown, TrendingUp, TrendingDown, Pencil } from 'lucide-react'
@@ -182,11 +182,14 @@ const buildDimensions = (dim_width?: number, dim_length?: number): string =>
 // nhớ revokeObjectURL khi bỏ chọn/đóng form để khỏi rò rỉ bộ nhớ.
 type StagedImage = { file: File; url: string }
 
-export default function Properties() {
+// cartMode: trang Giỏ hàng bán / cho thuê dùng lại nguyên bảng Kho sản phẩm (đủ cột, sửa nhanh, lịch sử giá...),
+// chỉ hiện các căn trong giỏ cá nhân của người đang đăng nhập, cố định theo mảng bán/cho thuê.
+export default function Properties({ cartMode, cartTitle, headerAction }: { cartMode?: 'sale' | 'rent'; cartTitle?: string; headerAction?: ReactNode } = {}) {
   const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
   const [filterProject, setFilterProject] = useState('')
-  const [filterListingType, setFilterListingType] = useState('')
+  const [filterListingTypeState, setFilterListingType] = useState('')
+  const filterListingType = cartMode ?? filterListingTypeState
   const [filterStatus, setFilterStatus] = useState('')
   const [filterFundType, setFilterFundType] = useState('')
   const [filterCreatedToday, setFilterCreatedToday] = useState(false)
@@ -299,6 +302,15 @@ export default function Properties() {
       qc.invalidateQueries({ queryKey: ['cart'] })
     },
     onError: (err) => toast.error(parseError(err).message || 'Có lỗi xảy ra!'),
+  })
+  const removeFromCartMutation = useMutation({
+    mutationFn: (p: Property) => cartApi.removeByProperty(p.id),
+    onSuccess: () => {
+      toast.success('Đã bỏ căn khỏi giỏ hàng của bạn')
+      qc.invalidateQueries({ queryKey: ['cart'] })
+      qc.invalidateQueries({ queryKey: ['properties'] })
+    },
+    onError: () => toast.error('Không bỏ được căn khỏi giỏ!'),
   })
 
   const uploadImageMutation = useMutation({
@@ -436,6 +448,7 @@ export default function Properties() {
     page, per_page: 20, search: search || undefined,
     project_name: projectNameFilters.length ? projectNameFilters.join(',') : undefined,
     listing_type: filterListingType || undefined,
+    in_cart: cartMode ? 1 : undefined,
     property_type: typeTab !== 'all' ? typeTab : undefined,
     status: filterStatus || undefined,
     fund_type: filterFundType || undefined,
@@ -804,7 +817,7 @@ export default function Properties() {
   return (
     <div className="flex gap-4">
       {/* Sidebar - Projects (ẩn trên mobile, thay bằng ô chọn dự án ngay trong nội dung chính) */}
-      <div className="hidden lg:block w-44 shrink-0">
+      <div className={cartMode ? 'hidden' : 'hidden lg:block w-44 shrink-0'}>
         <div className="bds-card">
           <div className="px-3 py-2.5 border-b border-gray-100">
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Kho sản phẩm</p>
@@ -833,21 +846,26 @@ export default function Properties() {
       <div className="flex-1 min-w-0">
         <div className="page-header">
           <h1 className="page-title">
-            {filterProject ? `Kho sản phẩm - ${filterProject}` : 'Kho sản phẩm'}
+            {cartMode ? cartTitle : filterProject ? `Kho sản phẩm - ${filterProject}` : 'Kho sản phẩm'}
           </h1>
-          <button className="btn-primary" onClick={handleAdd}>
-            <Plus size={16} /> Thêm mới
-          </button>
+          {cartMode ? headerAction : (
+            <button className="btn-primary" onClick={handleAdd}>
+              <Plus size={16} /> Thêm mới
+            </button>
+          )}
         </div>
+        {cartMode && (
+          <p className="text-sm text-gray-500 mb-3">Giỏ hàng cá nhân của bạn — hiển thị đầy đủ như Kho sản phẩm, cập nhật nhanh ngay trên bảng được. Bấm icon giỏ hàng ở Kho sản phẩm để thêm căn.</p>
+        )}
 
         {/* Chọn dự án (thay cho sidebar, chỉ hiện trên mobile) */}
-        <select className="input w-full mb-3 lg:hidden" value={filterProject} onChange={e => setFilterProject(e.target.value)}>
+        <select className={cartMode ? 'hidden' : 'input w-full mb-3 lg:hidden'} value={filterProject} onChange={e => setFilterProject(e.target.value)}>
           <option value="">Tất cả dự án</option>
           {projects.map(proj => <option key={proj.id} value={proj.name}>{proj.name}{proj.property_count ? ` (${proj.property_count})` : ''}</option>)}
         </select>
 
         {/* Bán / Cho thuê */}
-        <div className="tab-nav overflow-x-auto flex-nowrap scrollbar-none">
+        <div className={`tab-nav overflow-x-auto flex-nowrap scrollbar-none ${cartMode ? '!hidden' : ''}`}>
           <button className={`tab-item shrink-0 ${filterListingType === '' ? 'active' : ''}`} onClick={() => { setFilterListingType(''); setFilterPriceRange(null); setAdvPriceMin(undefined); setAdvPriceMax(undefined); setPage(1) }}>
             Tất cả
           </button>
@@ -995,7 +1013,7 @@ export default function Properties() {
                 {isLoading ? (
                   <tr><td colSpan={18}><LoadingState /></td></tr>
                 ) : properties.length === 0 ? (
-                  <tr><td colSpan={18}><EmptyState /></td></tr>
+                  <tr><td colSpan={18}><EmptyState message={cartMode ? 'Giỏ hàng trống — bấm icon giỏ hàng ở Kho sản phẩm để thêm căn' : undefined} /></td></tr>
                 ) : properties.map(p => (
                   <tr key={p.id} className={`table-row cursor-pointer transition-colors duration-700 ${highlightId === p.id ? '!bg-yellow-100' : p.tag === 'exclusive' ? 'bg-red-50/60' : ''}`} onClick={() => setViewing(p)}>
                     <td className="table-cell-compact text-gray-500 max-w-[70px] truncate">{p.code || '-'}</td>
@@ -1118,6 +1136,9 @@ export default function Properties() {
                     <td className="table-cell-compact whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         <button className="text-blue-500 hover:underline" onClick={e => { e.stopPropagation(); handleEdit(p) }}>Sửa</button>
+                        {cartMode ? (
+                          <button className="text-red-500 hover:underline" title="Bỏ căn khỏi giỏ hàng của bạn (không xoá căn khỏi kho)" disabled={removeFromCartMutation.isPending} onClick={e => { e.stopPropagation(); removeFromCartMutation.mutate(p) }}>Bỏ khỏi giỏ</button>
+                        ) : <>
                         <button
                           className={cartPropertyIds.has(p.id) ? 'text-brand' : 'text-gray-500 hover:text-gray-700'}
                           title={cartPropertyIds.has(p.id) ? 'Đã có trong giỏ hàng của bạn' : 'Thêm vào giỏ hàng của bạn'}
@@ -1127,6 +1148,7 @@ export default function Properties() {
                           <ShoppingCart size={13} fill={cartPropertyIds.has(p.id) ? 'currentColor' : 'none'} />
                         </button>
                         {isAdmin && <button className="text-red-500 hover:underline" onClick={e => { e.stopPropagation(); setDeleteId(p.id) }}>Xóa</button>}
+                        </>}
                       </div>
                     </td>
                   </tr>
@@ -1142,7 +1164,7 @@ export default function Properties() {
           {isLoading ? (
             <div className="bds-card"><LoadingState /></div>
           ) : properties.length === 0 ? (
-            <div className="bds-card"><EmptyState /></div>
+            <div className="bds-card"><EmptyState message={cartMode ? 'Giỏ hàng trống — bấm icon giỏ hàng ở Kho sản phẩm để thêm căn' : undefined} /></div>
           ) : properties.map(p => (
             <div
               key={p.id}
@@ -1199,6 +1221,9 @@ export default function Properties() {
 
               <div className="flex items-center gap-4 mt-2 pt-2 border-t border-gray-100 text-xs">
                 <button className="text-blue-500 hover:underline" onClick={e => { e.stopPropagation(); handleEdit(p) }}>Sửa</button>
+                {cartMode ? (
+                  <button className="text-red-500 hover:underline" disabled={removeFromCartMutation.isPending} onClick={e => { e.stopPropagation(); removeFromCartMutation.mutate(p) }}>Bỏ khỏi giỏ</button>
+                ) : <>
                 <button
                   className={`hover:underline flex items-center gap-1 ${cartPropertyIds.has(p.id) ? 'text-brand' : 'text-gray-500'}`}
                   disabled={addToCartMutation.isPending}
@@ -1207,6 +1232,7 @@ export default function Properties() {
                   <ShoppingCart size={12} fill={cartPropertyIds.has(p.id) ? 'currentColor' : 'none'} /> {cartPropertyIds.has(p.id) ? 'Đã trong giỏ' : 'Thêm vào giỏ'}
                 </button>
                 {isAdmin && <button className="text-red-500 hover:underline" onClick={e => { e.stopPropagation(); setDeleteId(p.id) }}>Xóa</button>}
+                </>}
               </div>
             </div>
           ))}
@@ -1768,7 +1794,7 @@ export default function Properties() {
                       <div key={h.id} className="px-3 py-2">
                         <p className="text-xs text-gray-400 mb-1">
                           <span className="text-gray-600 font-medium">{h.user_name || '--'}</span> · {formatDate(h.changed_at)} {formatTime(h.changed_at)}
-                          <span className="ml-2"><del className="bg-red-50 text-red-600">đỏ</del> = bị xoá · <ins className="bg-green-100 text-green-800 no-underline">xanh</ins> = thêm mới</span>
+                          <span className="ml-2"><span className="text-red-500 font-bold">−</span> <span className="text-red-600">câu bị xoá</span> · <span className="text-green-600 font-bold">+</span> <span className="text-green-700">câu mới</span></span>
                         </p>
                         <TextDiff oldText={h.old_value} newText={h.new_value} className="text-sm" />
                       </div>
